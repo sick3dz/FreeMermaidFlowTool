@@ -64,9 +64,48 @@ import {
 import {
   CALLFLOW_CHECKLIST_ACCEPT,
   FolderAutoResolveSummary,
+  FolderScriptClassificationEntry,
+  FolderScriptClassificationStatus,
   FolderScriptFileEntry,
   FolderScriptPool,
 } from '../utils/callflowFileImporter';
+
+const CLASSIFICATION_STATUS_META: Record<
+  FolderScriptClassificationStatus,
+  { label: string; shortLabel: string; badgeClass: string }
+> = {
+  loaded_from_active_root_set: {
+    label: 'Vom aktiven Root-Set geladen',
+    shortLabel: 'Root-Set geladen',
+    badgeClass: 'bg-emerald-950/70 border-emerald-500/45 text-emerald-300',
+  },
+  referenced_but_not_reachable_from_active_root_set: {
+    label: 'Referenziert, aber nicht vom aktiven Root-Set erreichbar',
+    shortLabel: 'Referenziert',
+    badgeClass: 'bg-amber-950/70 border-amber-500/45 text-amber-200',
+  },
+  likely_external_entry: {
+    label: 'Wahrscheinlicher externer Einstieg',
+    shortLabel: 'Ext. Einstieg',
+    badgeClass: 'bg-sky-950/70 border-sky-500/45 text-sky-200',
+  },
+  dynamically_or_indirectly_referenced: {
+    label: 'Dynamisch oder indirekt referenziert',
+    shortLabel: 'Dynamisch/Indirekt',
+    badgeClass: 'bg-violet-950/70 border-violet-500/45 text-violet-200',
+  },
+  unreferenced_or_orphan_candidate: {
+    label: 'Ohne erkennbare Referenz',
+    shortLabel: 'Ohne Referenz',
+    badgeClass: 'bg-slate-900 border-slate-700 text-slate-300',
+  },
+};
+
+const CONFIDENCE_LABELS: Record<'high' | 'medium' | 'low', string> = {
+  high: 'Konfidenz: hoch',
+  medium: 'Konfidenz: mittel',
+  low: 'Konfidenz: niedrig',
+};
 import { SearchableScriptDropdown } from './SearchableScriptDropdown';
 import { CallflowGraphAuditPanel } from './CallflowGraphAuditPanel';
 
@@ -131,6 +170,7 @@ interface CallflowInspectorProps {
   isAutoResolvingFolder?: boolean;
   folderLoadProgress?: { loaded: number; total: number } | null;
   onAssignFolderAndAutoResolve?: (files: FileList | File[]) => Promise<void>;
+  onAnalyzeAllFolderScripts?: () => Promise<void>;
   onSelectStartScriptFromAssignedFolder?: (entry: FolderScriptFileEntry) => Promise<void>;
   onClearAssignedFolder?: () => void;
   onRecomputeWorkspaceIndex?: () => void;
@@ -186,6 +226,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
   isAutoResolvingFolder = false,
   folderLoadProgress = null,
   onAssignFolderAndAutoResolve,
+  onAnalyzeAllFolderScripts,
   onSelectStartScriptFromAssignedFolder,
   onClearAssignedFolder,
   onRecomputeWorkspaceIndex,
@@ -238,6 +279,9 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
     'none' | 'found' | 'missing' | 'waypoints' | 'unused'
   >('none');
   const [reconcileSearch, setReconcileSearch] = useState('');
+  const [classificationFilter, setClassificationFilter] = useState<
+    'all' | FolderScriptClassificationStatus
+  >('all');
   const [checklistDraftText, setChecklistDraftText] = useState('');
   const [checklistFeedback, setChecklistFeedback] = useState<string | null>(null);
   const [isEditingCompletedItem, setIsEditingCompletedItem] = useState(false);
@@ -741,11 +785,16 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
       }
     });
 
+    const classificationByKey =
+      lastFolderResolveSummary?.classificationReport?.byCanonicalKey || {};
+
     const unused: Array<{
       filename: string;
       baseName: string;
       relativePath: string;
+      canonicalKey: string;
       file?: File;
+      classification?: FolderScriptClassificationEntry;
     }> = assignedFolderPool
       ? assignedFolderPool.entries
           .filter(
@@ -757,30 +806,55 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
             filename: entry.filename,
             baseName: entry.baseName,
             relativePath: entry.relativePath,
+            canonicalKey: entry.canonicalKey,
             file: entry.file,
+            classification: classificationByKey[entry.canonicalKey],
           }))
           .sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true }))
-      : (lastFolderResolveSummary?.unusedFolderFiles || []).map((entry) => ({
-          filename: entry.filename,
-          baseName: entry.baseName,
-          relativePath: entry.relativePath,
-        }));
+      : (lastFolderResolveSummary?.unusedFolderFiles || []).map((entry) => {
+          const canon = canonicalScriptMatchKey(entry.baseName);
+          return {
+            filename: entry.filename,
+            baseName: entry.baseName,
+            relativePath: entry.relativePath,
+            canonicalKey: canon,
+            classification: classificationByKey[canon],
+          };
+        });
 
     const standaloneLoadedModules: Array<{
       scriptNumber: string;
       filename: string;
+      classification?: FolderScriptClassificationEntry;
     }> = (() => {
       if (lastFolderResolveSummary?.mode !== 'all') return [];
+      const classificationEntries = lastFolderResolveSummary.classificationEntries;
+      if (classificationEntries && classificationEntries.length > 0) {
+        return classificationEntries
+          .filter((entry) => entry.status !== 'loaded_from_active_root_set')
+          .map((entry) => ({
+            scriptNumber: entry.baseName,
+            filename: entry.filename,
+            classification: entry,
+          }))
+          .sort((a, b) => a.scriptNumber.localeCompare(b.scriptNumber, undefined, { numeric: true }));
+      }
       const standaloneSet = new Set(
         (lastFolderResolveSummary.standaloneScriptNumbers || []).map(canonicalScriptMatchKey)
       );
       if (standaloneSet.size === 0) return [];
       return scriptWorkspace.modules
         .filter((m) => standaloneSet.has(canonicalScriptMatchKey(m.scriptNumber)))
-        .map((m) => ({
-          scriptNumber: m.scriptNumber,
-          filename: m.sourceFilename || `${m.scriptNumber}.s`,
-        }))
+        .map((m) => {
+          const canon = canonicalScriptMatchKey(
+            m.sourceFilename ? stripKnownScriptExtension(m.sourceFilename) : m.scriptNumber
+          );
+          return {
+            scriptNumber: m.scriptNumber,
+            filename: m.sourceFilename || `${m.scriptNumber}.s`,
+            classification: classificationByKey[canon],
+          };
+        })
         .sort((a, b) => a.scriptNumber.localeCompare(b.scriptNumber, undefined, { numeric: true }));
     })();
 
@@ -1508,11 +1582,11 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                       <span>
                         {isAutoResolvingFolder
                           ? folderLoadProgress
-                            ? `Lade .s-Skripte (${folderLoadProgress.loaded} / ${folderLoadProgress.total})...`
-                            : 'Lade alle .s-Skripte aus Ordner...'
+                            ? `Analysiere .s-Skripte (${folderLoadProgress.loaded} / ${folderLoadProgress.total})...`
+                            : 'Analysiere Skript-Ordner...'
                           : assignedFolderPool
-                          ? `Ordner „${assignedFolderPool.folderName}“ (${assignedFolderPool.totalFilesScanned} .s) wechseln`
-                          : 'Skript-Ordner zuweisen (alle .s komplett laden)'}
+                          ? `Ordner „${assignedFolderPool.folderName}“ (${assignedFolderPool.totalFilesScanned} Dateien) wechseln`
+                          : 'Skript-Ordner zuweisen (Verbundener Skriptgraph)'}
                       </span>
                     </button>
 
@@ -1520,7 +1594,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                       <div className="p-2.5 rounded-lg bg-slate-900 border border-indigo-500/40 space-y-2">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span className="font-semibold text-indigo-200 truncate">
-                            Start-Skript aus Ordner „{assignedFolderPool.folderName}“ (
+                            Startskript aus „{assignedFolderPool.folderName}“ (
                             {assignedFolderPool.totalFilesScanned} Dateien) wählen:
                           </span>
                           {onClearAssignedFolder && (
@@ -1533,11 +1607,24 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                             </button>
                           )}
                         </div>
+                        {onAnalyzeAllFolderScripts && (
+                          <button
+                            type="button"
+                            disabled={isAutoResolvingFolder}
+                            onClick={async () => {
+                              await onAnalyzeAllFolderScripts();
+                              setGuidedStep(2);
+                            }}
+                            className="w-full py-1.5 px-2.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-100 transition-colors cursor-pointer"
+                          >
+                            Alle Skripte analysieren und klassifizieren
+                          </button>
+                        )}
                         <input
                           type="text"
                           value={folderStartSearch}
                           onChange={(e) => setFolderStartSearch(e.target.value)}
-                          placeholder="Einstiegsskript im Ordner suchen (z. B. Main, 4910)..."
+                          placeholder="Einstiegsskript im Ordner suchen (z. B. Main, 4100)..."
                           className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded text-[11px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none"
                         />
                         <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
@@ -2867,7 +2954,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
             )}
           </div>
 
-          {/* 1-Click Folder Assignment & Complete .s Script Folder Loader */}
+          {/* Folder Assignment: Connected Script Graph (Default) + Explicit Full-Folder Classification */}
           {onAssignFolderAndAutoResolve && (
             <div className="p-2.5 rounded-lg bg-slate-900/90 border border-indigo-500/40 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -2877,11 +2964,11 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                     <span className="truncate">
                       {assignedFolderPool
                         ? `Ordner „${assignedFolderPool.folderName}“ (${assignedFolderPool.totalFilesScanned} Dateien)`
-                        : 'Vollständiger Skript-Ordner-Import (.s)'}
+                        : 'Verbundener Skriptgraph ab Startskript (.s)'}
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
-                    Lädt alle <code className="font-mono text-slate-300">.s</code>-Skripte des Ordners 1:1 per Dateiname (inkl. tief verschachtelter Unterskripte) und bindet sie komplett im Diagramm ein.
+                    Lädt standardmäßig erreichbare <code className="font-mono text-slate-300">.s</code>-Skripte ab dem aktiven Root-Set und klassifiziert alle übrigen Ordner-Dateien per Metadaten-Index.
                   </p>
                 </div>
               </div>
@@ -2897,19 +2984,32 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                   <span>
                     {isAutoResolvingFolder
                       ? folderLoadProgress
-                        ? `Lade .s-Skripte (${folderLoadProgress.loaded} / ${folderLoadProgress.total})...`
-                        : 'Lade alle .s-Skripte...'
+                        ? `Verarbeite Skripte (${folderLoadProgress.loaded} / ${folderLoadProgress.total})...`
+                        : 'Analysiere Skript-Ordner...'
                       : assignedFolderPool
-                      ? 'Anderen Skript-Ordner wählen & alle .s laden'
-                      : 'Skript-Ordner zuweisen & alle .s laden'}
+                      ? 'Ordner wechseln (Verbundener Skriptgraph)'
+                      : 'Ordner zuweisen (Verbundener Skriptgraph)'}
                   </span>
                 </button>
+                {assignedFolderPool && onAnalyzeAllFolderScripts && (
+                  <button
+                    type="button"
+                    disabled={isAutoResolvingFolder}
+                    onClick={() => {
+                      void onAnalyzeAllFolderScripts();
+                    }}
+                    className="w-full py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-100 text-[11px] font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span>Alle Skripte analysieren und klassifizieren</span>
+                  </button>
+                )}
               </div>
 
               {isAutoResolvingFolder && folderLoadProgress && folderLoadProgress.total > 0 && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-indigo-300">
-                    <span>Lade &amp; prüfe .s-Skripte...</span>
+                    <span>Indiziere &amp; lade .s-Skripte...</span>
                     <span>
                       {folderLoadProgress.loaded} / {folderLoadProgress.total} (
                       {Math.round((folderLoadProgress.loaded / folderLoadProgress.total) * 100)}%)
@@ -2929,12 +3029,13 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                 </div>
               )}
 
-              {lastFolderResolveSummary && !isAutoResolvingFolder && (
-                <div className="px-2.5 py-1.5 rounded bg-emerald-950/35 border border-emerald-500/35 text-[10px] font-mono tabular-nums text-emerald-200 space-y-0.5">
-                  {lastFolderResolveSummary.mode === 'all' ? (
-                    <>
+              {lastFolderResolveSummary && !isAutoResolvingFolder && (() => {
+                const counts = lastFolderResolveSummary.classificationCounts;
+                return (
+                  <div className="px-2.5 py-2 rounded bg-emerald-950/35 border border-emerald-500/35 text-[10px] font-mono tabular-nums text-emerald-200 space-y-1">
+                    {lastFolderResolveSummary.mode === 'all' ? (
                       <div>
-                        ✓ <strong>{scriptWorkspace.modules.length}</strong> Skripte komplett im Diagramm eingebunden
+                        ✓ <strong>{scriptWorkspace.modules.length}</strong> Skripte vollständig geladen &amp; klassifiziert
                         {reconcileMissingItems.length > 0 ? (
                           <span className="text-rose-300">
                             {' '}· <strong>{reconcileMissingItems.length}</strong> echt fehlend
@@ -2943,31 +3044,45 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                           <span className="text-emerald-300"> · 0 fehlend</span>
                         )}
                       </div>
-                      <div className="text-slate-400">
-                        {lastFolderResolveSummary.connectedScriptCount ?? 0} verknüpft
-                        {reconcileStandaloneModules.length > 0
-                          ? ` · ${reconcileStandaloneModules.length} eigenständige .s-Skripte im Ordner`
-                          : ''}
-                      </div>
-                    </>
-                  ) : (
-                    <>
+                    ) : (
                       <div>
-                        ✓ <strong>{lastFolderResolveSummary.loadedScriptNumbers.length}</strong> Folgeskripte exakt per Dateiname geladen
+                        ✓ <strong>{counts?.loadedFromActiveRootSet ?? scriptWorkspace.modules.length}</strong> Vom aktiven Root-Set geladen
                         {reconcileMissingItems.length > 0 && (
                           <span className="text-rose-300">
                             {' '}· <strong>{reconcileMissingItems.length}</strong> fehlend
                           </span>
                         )}
                       </div>
+                    )}
+                    {counts ? (
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[9.5px] text-slate-300">
+                        {counts.indexedOnlyCount > 0 && (
+                          <span className="text-slate-400">
+                            Im aktuellen verbundenen Import nicht geladen: {counts.indexedOnlyCount} / {counts.totalFiles}
+                          </span>
+                        )}
+                        <span className="text-sky-300">
+                          Ext. Einstieg: {counts.likelyExternalEntry}
+                        </span>
+                        <span className="text-amber-300">
+                          Referenziert (nicht erreichbar): {counts.referencedButNotReachable}
+                        </span>
+                        <span className="text-violet-300">
+                          Dynamisch/Indirekt: {counts.dynamicallyOrIndirectlyReferenced}
+                        </span>
+                        <span className="text-slate-400">
+                          Ohne erkennbare Referenz: {counts.unreferencedOrOrphanCandidate}
+                        </span>
+                      </div>
+                    ) : (
                       <div className="text-slate-400">
                         {reconcileUnusedFolderEntries.length} von{' '}
-                        {lastFolderResolveSummary.totalPoolFiles} Dateien im Ordner nicht vom Master aufgerufen
+                        {lastFolderResolveSummary.totalPoolFiles} Dateien im aktuellen verbundenen Import nicht geladen
                       </div>
-                    </>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -3249,7 +3364,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                         }`}
                       >
                         <div className="text-[9.5px] text-slate-400 truncate">
-                          {lastFolderResolveSummary?.mode === 'all' ? 'Eigenständig' : 'Ungenutzt'}
+                          {lastFolderResolveSummary?.mode === 'all' ? 'Klassifikation' : 'Nicht geladen'}
                         </div>
                         <div className="text-xs font-mono font-semibold tabular-nums text-slate-300">
                           {lastFolderResolveSummary?.mode === 'all'
@@ -3481,6 +3596,12 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                                 <>
                                   {reconcileStandaloneModules
                                     .filter((it) => {
+                                      if (
+                                        classificationFilter !== 'all' &&
+                                        it.classification?.status !== classificationFilter
+                                      ) {
+                                        return false;
+                                      }
                                       const q = reconcileSearch.trim().toLowerCase();
                                       if (!q) return true;
                                       return (
@@ -3489,28 +3610,45 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                                       );
                                     })
                                     .slice(0, 120)
-                                    .map((it) => (
-                                      <button
-                                        key={`rec-standalone-${it.scriptNumber}`}
-                                        type="button"
-                                        onClick={() =>
-                                          jumpToScriptInInspector(it.scriptNumber, true, true)
-                                        }
-                                        className="w-full text-left px-2 py-1 rounded bg-slate-950/75 hover:bg-slate-900 border border-slate-800/90 flex items-center justify-between gap-2 cursor-pointer"
-                                      >
-                                        <div className="min-w-0">
-                                          <div className="text-[11px] font-mono text-indigo-200 truncate">
-                                            {it.scriptNumber}
+                                    .map((it) => {
+                                      const statusMeta = it.classification
+                                        ? CLASSIFICATION_STATUS_META[it.classification.status]
+                                        : null;
+                                      return (
+                                        <button
+                                          key={`rec-standalone-${it.scriptNumber}`}
+                                          type="button"
+                                          onClick={() =>
+                                            jumpToScriptInInspector(it.scriptNumber, true, true)
+                                          }
+                                          className="w-full text-left px-2 py-1.5 rounded bg-slate-950/75 hover:bg-slate-900 border border-slate-800/90 flex items-start justify-between gap-2 cursor-pointer"
+                                        >
+                                          <div className="min-w-0 space-y-0.5">
+                                            <div className="text-[11px] font-mono text-indigo-200 truncate">
+                                              {it.scriptNumber}
+                                            </div>
+                                            <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                                              {it.filename} · geladen (vollständig analysiert)
+                                            </div>
+                                            {statusMeta && it.classification && (
+                                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                                <span
+                                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
+                                                >
+                                                  {statusMeta.label}
+                                                </span>
+                                                <span className="text-[9px] text-slate-500">
+                                                  {CONFIDENCE_LABELS[it.classification.confidence]}
+                                                </span>
+                                              </div>
+                                            )}
                                           </div>
-                                          <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                                            {it.filename} · im Diagramm eingebunden
-                                          </div>
-                                        </div>
-                                        <span className="text-[10px] text-indigo-300 shrink-0">
-                                          Öffnen →
-                                        </span>
-                                      </button>
-                                    ))}
+                                          <span className="text-[10px] text-indigo-300 shrink-0">
+                                            Öffnen →
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
                                   {reconcileStandaloneModules.length > 120 && (
                                     <div className="text-[10px] text-slate-500 text-center pt-0.5">
                                       Zeige erste 120 von {reconcileStandaloneModules.length} – bitte Suchfilter nutzen.
@@ -3520,51 +3658,126 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                               )
                             ) : !assignedFolderPool && !lastFolderResolveSummary ? (
                               <div className="text-[11px] text-slate-400 py-1.5 text-center">
-                                Weisen Sie oben einen Skript-Ordner zu, um alle .s-Dateien anzuzeigen.
+                                Weisen Sie oben einen Skript-Ordner zu, um den Ordner-Index und die Klassifikation anzuzeigen.
                               </div>
                             ) : reconcileUnusedFolderEntries.length === 0 ? (
                               <div className="text-[11px] text-emerald-300 py-1.5 text-center">
-                                Alle Dateien im Ordner sind aktiv im Callflow eingebunden.
+                                Alle Dateien im Ordner sind vom aktiven Root-Set geladen.
                               </div>
                             ) : (
-                              reconcileUnusedFolderEntries
-                                .filter((it) => {
-                                  const q = reconcileSearch.trim().toLowerCase();
-                                  if (!q) return true;
-                                  return (
-                                    it.filename.toLowerCase().includes(q) ||
-                                    it.relativePath.toLowerCase().includes(q)
-                                  );
-                                })
-                                .slice(0, 120)
-                                .map((it) => (
-                                  <div
-                                    key={`rec-unused-${it.relativePath}`}
-                                    className="px-2 py-1 rounded bg-slate-950/75 border border-slate-800/90 flex items-center justify-between gap-2"
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="text-[11px] font-mono text-slate-300 truncate">
-                                        {it.filename}
-                                      </div>
-                                      {it.relativePath !== it.filename && (
-                                        <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                                          {it.relativePath}
-                                        </div>
-                                      )}
-                                    </div>
-                                    {it.file && onSubmitChecklistVisioFile && (
+                              <>
+                                {lastFolderResolveSummary?.classificationCounts && (
+                                  <div className="flex flex-wrap gap-1 pb-1">
+                                    {(
+                                      [
+                                        { key: 'all' as const, label: `Alle (${reconcileUnusedFolderEntries.length})` },
+                                        {
+                                          key: 'likely_external_entry' as const,
+                                          label: `Ext. Einstieg (${lastFolderResolveSummary.classificationCounts.likelyExternalEntry})`,
+                                        },
+                                        {
+                                          key: 'referenced_but_not_reachable_from_active_root_set' as const,
+                                          label: `Referenziert (${lastFolderResolveSummary.classificationCounts.referencedButNotReachable})`,
+                                        },
+                                        {
+                                          key: 'dynamically_or_indirectly_referenced' as const,
+                                          label: `Dynamisch (${lastFolderResolveSummary.classificationCounts.dynamicallyOrIndirectlyReferenced})`,
+                                        },
+                                        {
+                                          key: 'unreferenced_or_orphan_candidate' as const,
+                                          label: `Ohne Ref. (${lastFolderResolveSummary.classificationCounts.unreferencedOrOrphanCandidate})`,
+                                        },
+                                      ] as const
+                                    ).map((opt) => (
                                       <button
+                                        key={opt.key}
                                         type="button"
-                                        onClick={() => {
-                                          void onSubmitChecklistVisioFile(it.baseName, it.file!);
-                                        }}
-                                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 shrink-0 cursor-pointer"
+                                        onClick={() => setClassificationFilter(opt.key)}
+                                        className={`px-1.5 py-0.5 rounded border text-[9.5px] transition-colors cursor-pointer ${
+                                          classificationFilter === opt.key
+                                            ? 'bg-indigo-900/70 border-indigo-400/60 text-indigo-100'
+                                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                                        }`}
                                       >
-                                        Laden
+                                        {opt.label}
                                       </button>
-                                    )}
+                                    ))}
                                   </div>
-                                ))
+                                )}
+                                {reconcileUnusedFolderEntries
+                                  .filter((it) => {
+                                    if (
+                                      classificationFilter !== 'all' &&
+                                      it.classification?.status !== classificationFilter
+                                    ) {
+                                      return false;
+                                    }
+                                    const q = reconcileSearch.trim().toLowerCase();
+                                    if (!q) return true;
+                                    return (
+                                      it.filename.toLowerCase().includes(q) ||
+                                      it.relativePath.toLowerCase().includes(q) ||
+                                      (it.classification?.notLoadedReason || '').toLowerCase().includes(q)
+                                    );
+                                  })
+                                  .slice(0, 120)
+                                  .map((it) => {
+                                    const cls = it.classification;
+                                    const statusMeta = cls
+                                      ? CLASSIFICATION_STATUS_META[cls.status]
+                                      : null;
+                                    return (
+                                      <div
+                                        key={`rec-unused-${it.relativePath}`}
+                                        className="px-2 py-1.5 rounded bg-slate-950/75 border border-slate-800/90 flex items-start justify-between gap-2"
+                                      >
+                                        <div className="min-w-0 space-y-0.5">
+                                          <div className="text-[11px] font-mono text-slate-200 truncate">
+                                            {it.filename}
+                                          </div>
+                                          {it.relativePath !== it.filename && (
+                                            <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                                              {it.relativePath}
+                                            </div>
+                                          )}
+                                          {cls && statusMeta && (
+                                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                              <span
+                                                className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
+                                              >
+                                                {statusMeta.label}
+                                              </span>
+                                              <span className="text-[9px] text-slate-500">
+                                                {CONFIDENCE_LABELS[cls.confidence]}
+                                              </span>
+                                              {cls.isAmbiguous && (
+                                                <span className="px-1 py-0.5 rounded border border-rose-500/40 bg-rose-950/50 text-[9px] text-rose-200">
+                                                  Mehrdeutig
+                                                </span>
+                                              )}
+                                            </div>
+                                          )}
+                                          {cls?.notLoadedReason && (
+                                            <div className="text-[9.5px] text-slate-400 leading-snug">
+                                              {cls.notLoadedReason}
+                                            </div>
+                                          )}
+                                        </div>
+                                        {it.file && onSubmitChecklistVisioFile && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              void onSubmitChecklistVisioFile(it.baseName, it.file!);
+                                            }}
+                                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 shrink-0 cursor-pointer"
+                                          >
+                                            Laden
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                              </>
                             )}
                             {lastFolderResolveSummary?.mode !== 'all' &&
                               reconcileUnusedFolderEntries.length > 120 && (

@@ -376,8 +376,8 @@ S_1040 -->|"Taste 1"| CHOICE_1040_1`,
       'Liest komprimierte Visio-Dateien sowie komplette lokale Skript-Ordner direkt im Browser-RAM aus und löst verknüpfte Folgeskripte rekursiv auf.',
     capabilities: [
       'Rekonstruiert Visio-Seiten aus <Shape>-Textzellen und <Connect>-Kantenbeziehungen ohne Microsoft Visio',
-      'BFS-Ordner-Resolver lädt ausgehend vom Main-Skript nur aktiv referenzierte Folgeskripte nach',
-      'Weist nicht referenzierte Altlast-Dateien aus großen Ordnern transparent im Import-Bericht aus',
+      'BFS-Ordner-Resolver lädt ausgehend vom aktiven Root-Set erreichbare Folgeskripte und klassifiziert übrige Dateien per Metadaten-Index',
+      'Trennt transparent zwischen aktiven Root-Skripten, externen Einstiegen, dynamischen Referenzen und Dateien ohne erkennbare Referenz',
     ],
     facts: [
       { label: 'Visio-Struktur', value: 'visio/pages/page*.xml & rels' },

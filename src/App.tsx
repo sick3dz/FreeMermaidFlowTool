@@ -178,6 +178,7 @@ import {
   importCallflowFile,
   indexScriptFolderFiles,
   isSupportedCallflowImportFilename,
+  loadAllScriptsFromFolder,
 } from './utils/callflowFileImporter';
 import { ThemeConfigurator } from './components/ThemeConfigurator';
 import { CallflowInspector } from './components/CallflowInspector';
@@ -3698,8 +3699,9 @@ function OfflineStudioApp() {
         let seedModules = scriptWorkspace.modules;
         let effectiveMasterNumber = scriptWorkspace.masterScriptNumber;
 
-        // When loading a folder into an empty studio, start from the Main/Master entry script
-        // so hundreds of unreferenced legacy ("Altlast") scripts are never dumped blindly into the workspace.
+        // When loading a folder into an empty studio, start from an explicit entry/main script
+        // so the default connected import stays focused on the active root chain while classifying all other files.
+        let selectedStartKeys: string[] | undefined;
         if (wasEmpty) {
           const entryFile = findEntryMainFileInFolderPool(pool);
           if (!entryFile) {
@@ -3707,7 +3709,7 @@ function OfflineStudioApp() {
             setIsRightPanelOpen(true);
             showCanvasDropBanner(
               'success',
-              `Ordner „${pool.folderName}“ zugewiesen (${pool.entries.length} Dateien) — bitte Startskript (z. B. Main) im Inspektor wählen, um nur die verknüpfte Kette ohne Altlasten zu laden.`
+              `Ordner „${pool.folderName}“ zugewiesen (${pool.entries.length} Dateien) — bitte Startskript im Inspektor wählen (verbundener Skriptgraph) oder alle Skripte analysieren und klassifizieren.`
             );
             return;
           }
@@ -3723,6 +3725,7 @@ function OfflineStudioApp() {
           }
           seedModules = promoteEntryModuleToMain(startRes.modules, startRes.modules[0].scriptNumber);
           effectiveMasterNumber = 'Main';
+          selectedStartKeys = [entryFile.canonicalKey];
         }
 
         const summary = await autoResolveConnectedScriptsFromFolder(
@@ -3733,6 +3736,7 @@ function OfflineStudioApp() {
             avayaWaypoints: scriptWorkspace.avayaWaypoints,
             ignoredChecklistTargets: scriptWorkspace.ignoredChecklistTargets,
             masterScriptNumber: effectiveMasterNumber,
+            selectedStartKeys,
             treatUnresolvedAsEndpoint: true,
             onProgress: (loaded, total) => setFolderLoadProgress({ loaded, total }),
           }
@@ -3762,16 +3766,36 @@ function OfflineStudioApp() {
         setScriptWorkspace(nextWs);
         refreshDiagramFromWorkspace(nextWs);
 
-        const skippedCount = summary.skippedLegacyFilesCount || 0;
-        const skippedSuffix =
-          skippedCount > 0 ? ` · ${skippedCount} Altlasten übersprungen` : '';
+        const counts = summary.classificationCounts;
+        const indexedOnlyCount = counts?.indexedOnlyCount ?? summary.unusedFolderFiles.length;
+        const classificationParts: string[] = [];
+        if (counts) {
+          if (counts.likelyExternalEntry > 0) {
+            classificationParts.push(`${counts.likelyExternalEntry} ext. Einstieg`);
+          }
+          if (counts.referencedButNotReachable > 0) {
+            classificationParts.push(`${counts.referencedButNotReachable} referenziert`);
+          }
+          if (counts.dynamicallyOrIndirectlyReferenced > 0) {
+            classificationParts.push(`${counts.dynamicallyOrIndirectlyReferenced} dynamisch/indirekt`);
+          }
+          if (counts.unreferencedOrOrphanCandidate > 0) {
+            classificationParts.push(`${counts.unreferencedOrOrphanCandidate} ohne Referenz`);
+          }
+        }
+        const indexedSuffix =
+          indexedOnlyCount > 0
+            ? ` · ${indexedOnlyCount} nicht geladen (${
+                classificationParts.length > 0 ? classificationParts.join(', ') : 'klassifiziert'
+              })`
+            : '';
         const missingSuffix =
           nextWs.missingTargets.length > 0
             ? ` · ${nextWs.missingTargets.length} echt fehlend`
             : ' · 0 fehlend';
         showCanvasDropBanner(
           'success',
-          `Ordner „${pool.folderName}“ ab Main aufgelöst: ${nextWs.modules.length} verknüpfte Skripte geladen${skippedSuffix}${missingSuffix}.`
+          `Verbundener Skriptgraph („${pool.folderName}“): ${nextWs.modules.length} vom aktiven Root-Set geladen${indexedSuffix}${missingSuffix}.`
         );
       } finally {
         setIsAutoResolvingFolder(false);
@@ -3813,6 +3837,7 @@ function OfflineStudioApp() {
           assignedFolderPool,
           {
             masterScriptNumber: primaryNumber,
+            selectedStartKeys: [entry.canonicalKey],
             treatUnresolvedAsEndpoint: true,
             onProgress: (loaded, total) => setFolderLoadProgress({ loaded, total }),
           }
@@ -3832,16 +3857,17 @@ function OfflineStudioApp() {
         setPlatformViewMode('avaya');
         setScriptWorkspace(nextWs);
         refreshDiagramFromWorkspace(nextWs);
-        const skippedCount = summary.skippedLegacyFilesCount || 0;
-        const skippedSuffix =
-          skippedCount > 0 ? ` · ${skippedCount} Altlasten übersprungen` : '';
+        const counts = summary.classificationCounts;
+        const indexedOnlyCount = counts?.indexedOnlyCount ?? summary.unusedFolderFiles.length;
+        const indexedSuffix =
+          indexedOnlyCount > 0 ? ` · ${indexedOnlyCount} weitere Dateien per Index klassifiziert` : '';
         const missingSuffix =
           nextWs.missingTargets.length > 0
             ? ` · ${nextWs.missingTargets.length} echt fehlend`
             : ' · 0 fehlend';
         showCanvasDropBanner(
           'success',
-          `Main (aus „${entry.filename}“) + ${Math.max(0, nextWs.modules.length - 1)} verknüpfte Ordner-Skripte geladen${skippedSuffix}${missingSuffix}.`
+          `Startskript „${entry.filename}“ + ${Math.max(0, nextWs.modules.length - 1)} erreichbare Skripte geladen${indexedSuffix}${missingSuffix}.`
         );
       } finally {
         setIsAutoResolvingFolder(false);
@@ -3856,6 +3882,66 @@ function OfflineStudioApp() {
       showCanvasDropBanner,
     ]
   );
+
+  const handleAnalyzeAllFolderScripts = useCallback(async () => {
+    if (!assignedFolderPool || assignedFolderPool.entries.length === 0) return;
+    setIsAutoResolvingFolder(true);
+    setFolderLoadProgress({ loaded: 0, total: assignedFolderPool.totalFilesScanned });
+    try {
+      const summary = await loadAllScriptsFromFolder(
+        scriptWorkspace.modules,
+        assignedFolderPool,
+        {
+          externalEndpoints: scriptWorkspace.externalEndpoints,
+          avayaWaypoints: scriptWorkspace.avayaWaypoints,
+          ignoredChecklistTargets: scriptWorkspace.ignoredChecklistTargets,
+          masterScriptNumber: scriptWorkspace.masterScriptNumber,
+          onProgress: (loaded, total) => setFolderLoadProgress({ loaded, total }),
+        }
+      );
+      setLastFolderResolveSummary(summary);
+
+      const nextWs = buildScriptWorkspace(summary.modules, {
+        externalEndpoints: scriptWorkspace.externalEndpoints,
+        avayaWaypoints: scriptWorkspace.avayaWaypoints,
+        ignoredChecklistTargets: scriptWorkspace.ignoredChecklistTargets,
+        resolvedIssues: scriptWorkspace.resolvedIssues,
+        manualQuestions: scriptWorkspace.manualQuestions,
+        manualLinks: scriptWorkspace.manualLinks,
+        masterScriptNumber: scriptWorkspace.masterScriptNumber,
+        nodeOffsets: scriptWorkspace.nodeOffsets,
+        treatUnresolvedAsEndpoint: false,
+      });
+
+      pendingAutoFitRef.current = true;
+      setIsVisualEditMode(true);
+      if (workspaceMode === 'guided' && guidedStep === 1) {
+        setGuidedStep(2);
+      }
+      setPlatformViewMode('avaya');
+      setScriptWorkspace(nextWs);
+      refreshDiagramFromWorkspace(nextWs);
+
+      const counts = summary.classificationCounts;
+      const summaryDetail = counts
+        ? ` (${counts.loadedFromActiveRootSet} ab aktivem Root-Set · ${counts.likelyExternalEntry} ext. Einstieg · ${counts.referencedButNotReachable} referenziert · ${counts.dynamicallyOrIndirectlyReferenced} dynamisch/indirekt · ${counts.unreferencedOrOrphanCandidate} ohne Referenz)`
+        : '';
+      showCanvasDropBanner(
+        'success',
+        `Vollanalyse „${assignedFolderPool.folderName}“: ${nextWs.modules.length} Skripte geladen und klassifiziert${summaryDetail}.`
+      );
+    } finally {
+      setIsAutoResolvingFolder(false);
+      setFolderLoadProgress(null);
+    }
+  }, [
+    assignedFolderPool,
+    scriptWorkspace,
+    workspaceMode,
+    guidedStep,
+    refreshDiagramFromWorkspace,
+    showCanvasDropBanner,
+  ]);
 
   const handleClearAssignedFolder = useCallback(() => {
     setAssignedFolderPool(null);
@@ -8474,6 +8560,7 @@ function OfflineStudioApp() {
               isAutoResolvingFolder={isAutoResolvingFolder}
               folderLoadProgress={folderLoadProgress}
               onAssignFolderAndAutoResolve={handleAssignFolderAndAutoResolve}
+              onAnalyzeAllFolderScripts={handleAnalyzeAllFolderScripts}
               onSelectStartScriptFromAssignedFolder={handleSelectStartScriptFromAssignedFolder}
               onClearAssignedFolder={handleClearAssignedFolder}
               onRecomputeWorkspaceIndex={handleRecomputeWorkspaceIndex}
@@ -8588,6 +8675,7 @@ function OfflineStudioApp() {
                   isAutoResolvingFolder={isAutoResolvingFolder}
                   folderLoadProgress={folderLoadProgress}
                   onAssignFolderAndAutoResolve={handleAssignFolderAndAutoResolve}
+                  onAnalyzeAllFolderScripts={handleAnalyzeAllFolderScripts}
                   onSelectStartScriptFromAssignedFolder={handleSelectStartScriptFromAssignedFolder}
                   onClearAssignedFolder={handleClearAssignedFolder}
                   onRecomputeWorkspaceIndex={handleRecomputeWorkspaceIndex}

@@ -725,8 +725,9 @@ export const NewCallflowModal: React.FC<NewCallflowModalProps> = ({
                     </strong>{' '}
                     rekursiv entlang der Telefonschaltung geladen ·{' '}
                     <span className="text-slate-400">
-                      {folderResolveSummary.skippedLegacyFilesCount} nicht aufgerufene Altlast-Dateien
-                      automatisch übersprungen
+                      {folderResolveSummary.classificationCounts
+                        ? `${folderResolveSummary.classificationCounts.indexedOnlyCount} weitere Dateien im aktuellen verbundenen Import nicht geladen (per Metadaten-Index klassifiziert)`
+                        : `${folderResolveSummary.skippedLegacyFilesCount} Dateien im aktuellen verbundenen Import nicht geladen`}
                     </span>
                   </div>
                 </div>

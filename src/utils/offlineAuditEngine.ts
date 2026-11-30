@@ -77,7 +77,7 @@ export interface SbomPackageItem {
   corporateNote: string;
 }
 
-export const AUDIT_APP_VERSION = '1.7.6';
+export const AUDIT_APP_VERSION = '1.7.7';
 
 export const ENTERPRISE_HIGHLIGHT_TILES: EnterpriseHighlightTile[] = [
   {
@@ -550,15 +550,15 @@ export const CODE_INSPECT_AUDIT_PROOFS: CodeInspectAuditItem[] = [
     relevanceForCompany:
       'In Unternehmen liegen oft Hunderte Alt-Skripte im selben Ordner. Ein Tool darf keine fremden Dokumente indizieren oder nach außen senden.',
     technicalExplanation:
-      'Visio-Archive (.vsdx) werden im RAM durch JSZip direkt aus dem ArrayBuffer geöffnet, um XML-Shapes/Connects auszulesen. Bei Ordner-Importen arbeitet der Breitensuche-Resolver (BFS) ausschließlich ausgehend vom Main-Skript entlang realer CALL-/EXECUTE-Verweise — nicht referenzierte Altdateien bleiben unberührt.',
+      'Visio-Archive (.vsdx) werden im RAM durch JSZip direkt aus dem ArrayBuffer geöffnet, um XML-Shapes/Connects auszulesen. Bei Ordner-Importen arbeitet der Breitensuche-Resolver (BFS) standardmäßig ab dem aktiven Startskript entlang erreichbarer Verweise und klassifiziert alle übrigen Dateien im Ordner per leichtgewichtigem Metadaten-Index.',
     excludedRisk:
-      'Kein stiller Vollscan fremder Firmenverzeichnisse außerhalb expliziter Freigabe; alle nicht verknüpften Dateien werden ignoriert und im Importbericht ausgewiesen.',
+      'Kein stiller Vollscan fremder Firmenverzeichnisse außerhalb expliziter Freigabe; nicht vom aktiven Root-Set geladene Dateien werden transparent nach Erreichbarkeit und Einstiegssignalen klassifiziert.',
     moduleHint: 'src/utils/callflowFileImporter.ts · autoResolveConnectedScriptsFromFolder()',
     codeTitle: 'CODE INSPECT: SELEKTIVER BFS-RESOLVER ENTLANG AKTIVER SPRÜNGE',
     auditFacts: [
       { label: 'Visio-Engine', value: 'JSZip In-Memory XML DOMParser' },
-      { label: 'Ordner-Strategie', value: 'Nur aktiv verlinkte Folgeskripte' },
-      { label: 'Datensparsamkeit', value: 'Altlasten bleiben ausgeklammert' },
+      { label: 'Ordner-Strategie', value: 'Verbundener Skriptgraph + Metadaten-Index' },
+      { label: 'Klassifikation', value: 'Root-Set, ext. Einstieg, dynamisch & ohne Referenz' },
     ],
     codeExcerpt: `// Lädt ausgehend vom Main-Skript nur aktiv referenzierte Ziele:
 while (queue.length > 0) {
