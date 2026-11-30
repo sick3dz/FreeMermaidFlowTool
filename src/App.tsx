@@ -4988,10 +4988,29 @@ function OfflineStudioApp() {
           return key;
         };
 
+        const normalizeKurzfazitForDedup = (text: string | undefined): string => {
+          if (!text) return '';
+          return text.replace(
+            /^((?:Normalisiertes Avaya-Mapping|Genesys Cloud Architect Zielstruktur)\s*\()[^)]+(\))/,
+            '$1{{MODE}}$2'
+          );
+        };
+
         const serializeFlowIrForExport = (flowIR: unknown): string | undefined => {
-          if (!flowIR) return undefined;
+          if (!flowIR || typeof flowIR !== 'object') return undefined;
           try {
-            return JSON.stringify(flowIR, (key, value) =>
+            const irObj = flowIR as Record<string, unknown>;
+            const meta =
+              irObj.meta && typeof irObj.meta === 'object'
+                ? { ...(irObj.meta as Record<string, unknown>) }
+                : undefined;
+            if (meta) {
+              delete meta.compatibilityStubMode;
+              delete meta.resolvedTargetMode;
+              delete meta.holidayLookupTarget;
+            }
+            const normalized = meta ? { ...irObj, meta } : irObj;
+            return JSON.stringify(normalized, (key, value) =>
               !includeOriginalScripts && key === 'raw' ? undefined : value
             );
           } catch {
@@ -5441,7 +5460,10 @@ function OfflineStudioApp() {
                   if (!svgKey) continue;
                   const archyYamlKey = internGenesysText(gScript.archyYaml);
                   const flowIrKey = internGenesysText(serializeFlowIrForExport(gScript.flowIR));
-                  const avayaCodeKey = internGenesysText(gScript.avayaView?.ergebnisText);
+                  // Avaya Mapping YAML is deterministically rendered from flowIR on demand in Callflow.html
+                  const avayaCodeKey = flowIrKey
+                    ? undefined
+                    : internGenesysText(gScript.avayaView?.ergebnisText);
                   scriptVariantRefs[profCfg.key] = internGenesysVariant({
                     svgKey,
                     readiness: gScript.readiness,
@@ -5481,9 +5503,8 @@ function OfflineStudioApp() {
                     avayaReport: gScript.avayaView
                       ? {
                           mode: 'avaya',
-                          modeLabel: profCfg.modeLabel,
                           summary: gScript.avayaView.kurzfazit
-                            ? [gScript.avayaView.kurzfazit]
+                            ? [normalizeKurzfazitForDedup(gScript.avayaView.kurzfazit)]
                             : [],
                           assumptionsAndOpenPoints:
                             gScript.avayaView.annahmenUndOffenePunkte || [],
@@ -5494,9 +5515,8 @@ function OfflineStudioApp() {
                     genesysReport: gScript.genesysView
                       ? {
                           mode: 'genesys',
-                          modeLabel: profCfg.modeLabel,
                           summary: gScript.genesysView.kurzfazit
-                            ? [gScript.genesysView.kurzfazit]
+                            ? [normalizeKurzfazitForDedup(gScript.genesysView.kurzfazit)]
                             : [],
                           assumptionsAndOpenPoints:
                             gScript.genesysView.annahmenUndOffenePunkte || [],

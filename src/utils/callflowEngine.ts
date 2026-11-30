@@ -3741,7 +3741,7 @@ export interface InteractiveCallflowHtmlGenesysFinding {
 
 export interface InteractiveCallflowHtmlGenesysModeReport {
   mode: 'avaya' | 'genesys';
-  modeLabel: string;
+  modeLabel?: string;
   summary: string[];
   assumptionsAndOpenPoints: string[];
   migrationHints: string[];
@@ -3903,113 +3903,229 @@ function escapeHtmlText(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const MAX_SCRIPT_CHUNK_CHARS = 1_500_000;
+
 function sanitizeJsonForScriptTag(jsonStr: string): string {
-  return jsonStr.replace(/<\/script>/gi, '<\\/script>');
+  return jsonStr
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
-function pushSafeJsonChunk(parts: string[], value: unknown): void {
+function safeJsonLiteral(value: unknown): string {
   const serialized = JSON.stringify(value);
-  parts.push(serialized === undefined ? 'null' : sanitizeJsonForScriptTag(serialized));
+  return serialized === undefined ? 'null' : sanitizeJsonForScriptTag(serialized);
 }
 
-function pushChunkedJsonArray(parts: string[], arr: unknown[] | null | undefined): void {
-  if (!Array.isArray(arr)) {
-    parts.push('[]');
-    return;
-  }
-  parts.push('[');
-  for (let i = 0; i < arr.length; i++) {
-    if (i > 0) parts.push(',');
-    pushSafeJsonChunk(parts, arr[i]);
-  }
-  parts.push(']');
-}
-
-function pushChunkedJsonRecord(
+function pushLoaderProgressCall(
   parts: string[],
-  rec: Record<string, unknown> | null | undefined
+  pct: number,
+  label: string,
+  detail: string
 ): void {
-  if (!rec || typeof rec !== 'object') {
-    parts.push('null');
-    return;
-  }
-  const entries = Object.entries(rec);
-  parts.push('{');
-  let first = true;
-  for (let i = 0; i < entries.length; i++) {
-    const [k, v] = entries[i];
-    if (v === undefined) continue;
-    if (!first) parts.push(',');
-    first = false;
-    parts.push(sanitizeJsonForScriptTag(JSON.stringify(k)), ':');
-    pushSafeJsonChunk(parts, v);
-  }
-  parts.push('}');
-}
-
-function pushChunkedInventoryBundle(
-  parts: string[],
-  inv: WorkspaceInventoryBundle | undefined
-): void {
-  if (!inv) {
-    parts.push('null');
-    return;
-  }
-  const { items, occurrences, ...rest } = inv as WorkspaceInventoryBundle & {
-    items?: unknown[];
-    occurrences?: unknown[];
-  };
-  parts.push('{');
-  let first = true;
-  for (const [k, v] of Object.entries(rest)) {
-    if (v === undefined) continue;
-    if (!first) parts.push(',');
-    first = false;
-    parts.push(sanitizeJsonForScriptTag(JSON.stringify(k)), ':');
-    pushSafeJsonChunk(parts, v);
-  }
-  if (!first) parts.push(',');
-  parts.push('"items":');
-  pushChunkedJsonArray(parts, items || []);
-  parts.push(',"occurrences":');
-  pushChunkedJsonArray(parts, occurrences || []);
-  parts.push('}');
-}
-
-function pushChunkedAnalysisPayload(
-  parts: string[],
-  analysis: InteractiveCallflowHtmlAnalysisPayload | null
-): void {
-  if (!analysis) {
-    parts.push('null');
-    return;
-  }
-  parts.push('{"openIssues":');
-  pushChunkedJsonArray(parts, analysis.openIssues);
-  parts.push(',"healthFindings":');
-  pushChunkedJsonArray(parts, analysis.healthFindings);
-  parts.push(',"scheduleRows":');
-  pushChunkedJsonArray(parts, analysis.scheduleRows);
-  parts.push(',"openingHoursBundle":');
-  pushSafeJsonChunk(parts, analysis.openingHoursBundle || null);
-  parts.push(',"inventoryBundle":');
-  pushChunkedInventoryBundle(parts, analysis.inventoryBundle);
-  parts.push(',"auditReport":');
-  pushSafeJsonChunk(parts, analysis.auditReport || null);
-  parts.push(',"auditMermaid":');
-  pushSafeJsonChunk(parts, analysis.auditMermaid || null);
-  parts.push(',"registry":');
-  pushSafeJsonChunk(parts, analysis.registry || null);
-  parts.push(',"routingMatrixRows":');
-  pushChunkedJsonArray(parts, analysis.routingMatrixRows);
-  parts.push(',"masterScriptNumber":');
-  pushSafeJsonChunk(parts, analysis.masterScriptNumber || null);
-  parts.push(',"parametersByScript":');
-  pushChunkedJsonRecord(
-    parts,
-    (analysis.parametersByScript as Record<string, unknown> | undefined) || null
+  parts.push(
+    `__CF_LOAD_STEP__(${Math.max(0, Math.min(100, Math.round(pct)))},${safeJsonLiteral(label)},${safeJsonLiteral(detail)});`
   );
-  parts.push('}');
+}
+
+function pushChunkedScriptArray(
+  parts: string[],
+  callPrefix: string,
+  items: unknown[] | null | undefined,
+  pctStart: number,
+  pctEnd: number,
+  label: string,
+  unitPlural: string
+): void {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const total = items.length;
+  let batch: string[] = [];
+  let batchChars = 0;
+
+  const flush = (loadedCount: number) => {
+    if (batch.length === 0) return;
+    const pct = pctStart + ((pctEnd - pctStart) * loadedCount) / Math.max(1, total);
+    parts.push('<script data-cf-chunk="1">', callPrefix, '[');
+    for (let j = 0; j < batch.length; j++) {
+      if (j > 0) parts.push(',');
+      parts.push(batch[j]);
+    }
+    parts.push(']);');
+    pushLoaderProgressCall(parts, pct, label, `${loadedCount} / ${total} ${unitPlural}`);
+    parts.push('</script>\n');
+    batch = [];
+    batchChars = 0;
+  };
+
+  for (let i = 0; i < total; i++) {
+    const itemStr = safeJsonLiteral(items[i]);
+    if (batch.length > 0 && batchChars + itemStr.length > MAX_SCRIPT_CHUNK_CHARS) {
+      flush(i);
+    }
+    batch.push(itemStr);
+    batchChars += itemStr.length + 1;
+  }
+  flush(total);
+}
+
+function pushChunkedScriptRecord(
+  parts: string[],
+  callPrefix: string,
+  rec: Record<string, unknown> | null | undefined,
+  pctStart: number,
+  pctEnd: number,
+  label: string,
+  unitPlural: string
+): void {
+  if (!rec || typeof rec !== 'object') return;
+  const entries = Object.entries(rec).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return;
+  const total = entries.length;
+  let batch: string[] = [];
+  let batchChars = 0;
+
+  const flush = (loadedCount: number) => {
+    if (batch.length === 0) return;
+    const pct = pctStart + ((pctEnd - pctStart) * loadedCount) / Math.max(1, total);
+    parts.push('<script data-cf-chunk="1">', callPrefix, '{');
+    for (let j = 0; j < batch.length; j++) {
+      if (j > 0) parts.push(',');
+      parts.push(batch[j]);
+    }
+    parts.push('});');
+    pushLoaderProgressCall(parts, pct, label, `${loadedCount} / ${total} ${unitPlural}`);
+    parts.push('</script>\n');
+    batch = [];
+    batchChars = 0;
+  };
+
+  for (let i = 0; i < total; i++) {
+    const [k, v] = entries[i];
+    const pairStr = `${safeJsonLiteral(k)}:${safeJsonLiteral(v)}`;
+    if (batch.length > 0 && batchChars + pairStr.length > MAX_SCRIPT_CHUNK_CHARS) {
+      flush(i);
+    }
+    batch.push(pairStr);
+    batchChars += pairStr.length + 1;
+  }
+  flush(total);
+}
+
+function pushChunkedAnalysisScripts(
+  parts: string[],
+  analysis: InteractiveCallflowHtmlAnalysisPayload | null,
+  pctStart: number,
+  pctEnd: number
+): void {
+  if (!analysis) return;
+
+  let invBase: Record<string, unknown> | null = null;
+  let strippedInvItems: unknown[] = [];
+  let invOccurrences: unknown[] = [];
+
+  if (analysis.inventoryBundle) {
+    const { items, occurrences, ...invRest } = analysis.inventoryBundle as WorkspaceInventoryBundle & {
+      items?: Array<Record<string, unknown>>;
+      occurrences?: unknown[];
+    };
+    invBase = { ...invRest, items: [], occurrences: [] };
+    // Strip duplicated per-item occurrences array; Callflow.html reads top-level bundle.occurrences
+    strippedInvItems = Array.isArray(items)
+      ? items.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const { occurrences: _dupOccs, ...cleanItem } = item;
+          return cleanItem;
+        })
+      : [];
+    invOccurrences = Array.isArray(occurrences) ? occurrences : [];
+  }
+
+  const basePayload = {
+    openIssues: [],
+    healthFindings: [],
+    scheduleRows: [],
+    openingHoursBundle: analysis.openingHoursBundle || null,
+    inventoryBundle: invBase,
+    auditReport: analysis.auditReport || null,
+    auditMermaid: analysis.auditMermaid || null,
+    registry: analysis.registry || null,
+    routingMatrixRows: [],
+    masterScriptNumber: analysis.masterScriptNumber || null,
+    parametersByScript: {},
+  };
+
+  parts.push(
+    '<script data-cf-chunk="1">__CF_SET_ANALYSIS_BASE__(',
+    safeJsonLiteral(basePayload),
+    ');'
+  );
+  pushLoaderProgressCall(parts, pctStart + 1, 'Lade Analyse- & Audit-Daten…', 'Basisstruktur geladen');
+  parts.push('</script>\n');
+
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_ANALYSIS_LIST__("openIssues",',
+    analysis.openIssues,
+    pctStart + 1,
+    pctStart + 2,
+    'Lade offene Hinweise…',
+    'Hinweise'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_ANALYSIS_LIST__("healthFindings",',
+    analysis.healthFindings,
+    pctStart + 2,
+    pctStart + 3,
+    'Lade Logik-Prüfung…',
+    'Befunde'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_ANALYSIS_LIST__("scheduleRows",',
+    analysis.scheduleRows,
+    pctStart + 3,
+    pctStart + 4,
+    'Lade Öffnungszeiten…',
+    'Zeitregeln'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_ANALYSIS_LIST__("routingMatrixRows",',
+    analysis.routingMatrixRows,
+    pctStart + 4,
+    pctStart + 5,
+    'Lade Routing-Matrix…',
+    'Routing-Einträge'
+  );
+  pushChunkedScriptRecord(
+    parts,
+    '__CF_MERGE_ANALYSIS_REC__("parametersByScript",',
+    (analysis.parametersByScript as Record<string, unknown> | undefined) || null,
+    pctStart + 5,
+    pctStart + 6,
+    'Lade Skript-Parameter…',
+    'Skripte'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV__("items",',
+    strippedInvItems,
+    pctStart + 6,
+    pctStart + 8,
+    'Lade Asset-Inventar (Elemente)…',
+    'Elemente'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV__("occurrences",',
+    invOccurrences,
+    pctStart + 8,
+    pctEnd,
+    'Lade Asset-Inventar (Fundstellen)…',
+    'Fundstellen'
+  );
 }
 
 /**
@@ -4164,69 +4280,235 @@ export function generateInteractiveCallflowHtmlParts(
     : null;
 
   const scriptCount = effectiveViews.filter((v) => Boolean(v.scriptNumber)).length;
-  const pushPayloadJsonParts = (parts: string[]) => {
-    parts.push('{"views":');
-    pushChunkedJsonArray(parts, serializedViews);
-    parts.push(',"initialViewKey":"welcome","defaultTargetViewKey":');
-    pushSafeJsonChunk(parts, targetViewKey);
-    parts.push(',"mainViewKey":');
-    pushSafeJsonChunk(parts, mainView ? mainView.key : null);
-    parts.push(',"mainViewLabel":');
-    pushSafeJsonChunk(parts, mainView ? mainView.label : null);
-    parts.push(',"welcomeSummary":');
-    pushSafeJsonChunk(parts, {
-      title: diagramTitle || 'Callflow',
-      viewCount: effectiveViews.length,
-      scriptCount,
-      hasMultiViews: effectiveViews.length > 1,
-    });
-    parts.push(',"initialMasterDensity":');
-    pushSafeJsonChunk(parts, initialMasterDensity);
-    parts.push(',"hasBothMasterVariants":');
-    pushSafeJsonChunk(parts, hasCompactMaster && hasDetailedMaster);
-    parts.push(',"initialPathColorMode":');
-    pushSafeJsonChunk(parts, initialPathColorMode);
-    parts.push(',"initialSurface":');
-    pushSafeJsonChunk(parts, canvasSurface);
-    parts.push(',"initialHiddenNodeTypes":');
-    pushSafeJsonChunk(parts, initialHiddenNodeTypes);
-    parts.push(',"initialIsolateSubgraph":');
-    pushSafeJsonChunk(parts, initialIsolateSubgraph);
-    parts.push(',"drillTargetsByNodeId":');
-    pushSafeJsonChunk(parts, drillTargetsByNodeId);
-    parts.push(',"viewKeyByScriptNumber":');
-    pushSafeJsonChunk(parts, viewKeyByScriptNumber);
-    parts.push(',"nodeTypeOptions":');
-    pushSafeJsonChunk(parts, SMART_COLOR_NODE_TYPE_OPTIONS);
-    parts.push(',"semanticPalettes":');
-    pushSafeJsonChunk(parts, SEMANTIC_PALETTES);
-    parts.push(',"analysis":');
-    pushChunkedAnalysisPayload(parts, enrichedAnalysis);
-    parts.push(',"globalSearchIndex":');
-    pushChunkedJsonArray(parts, options?.globalSearchIndex || []);
-    parts.push(',"includeOriginalScripts":');
-    pushSafeJsonChunk(parts, hasOriginalScriptsEnabled);
-    parts.push(',"rawScriptsByNumber":');
-    pushChunkedJsonRecord(parts, sanitizedRawScriptsByNumber);
-    parts.push(',"hasGenesysViews":');
-    pushSafeJsonChunk(parts, hasGenesysViews);
-    parts.push(',"initialGenesysProfile":');
-    pushSafeJsonChunk(parts, initialGenesysProfile);
-    parts.push(',"genesysSvgPool":');
-    pushChunkedJsonRecord(parts, serializedGenesysSvgPool);
-    parts.push(',"genesysTextPool":');
-    pushChunkedJsonRecord(parts, options?.genesysTextPool || null);
-    parts.push(',"genesysVariantPool":');
-    pushChunkedJsonRecord(
+  const pushChunkedPayloadScripts = (parts: string[]) => {
+    parts.push(`
+  <script data-cf-boot="1">
+    (function () {
+      var barEl = document.getElementById('cf-loader-bar-fill');
+      var pctEl = document.getElementById('cf-loader-pct');
+      var stepEl = document.getElementById('cf-loader-step');
+      var detailEl = document.getElementById('cf-loader-detail');
+      var errEl = document.getElementById('cf-loader-error');
+      var overlayEl = document.getElementById('cf-loader-overlay');
+      var bootDone = false;
+
+      window.__CF_PAYLOAD__ = {
+        views: [],
+        initialViewKey: 'welcome',
+        defaultTargetViewKey: null,
+        mainViewKey: null,
+        mainViewLabel: null,
+        welcomeSummary: { title: 'Callflow', viewCount: 0, scriptCount: 0, hasMultiViews: false },
+        initialMasterDensity: 'compact',
+        hasBothMasterVariants: false,
+        initialPathColorMode: 'semantic',
+        initialSurface: 'dark',
+        initialHiddenNodeTypes: [],
+        initialIsolateSubgraph: false,
+        drillTargetsByNodeId: {},
+        viewKeyByScriptNumber: {},
+        nodeTypeOptions: [],
+        semanticPalettes: {},
+        analysis: null,
+        globalSearchIndex: [],
+        includeOriginalScripts: false,
+        rawScriptsByNumber: null,
+        hasGenesysViews: false,
+        initialGenesysProfile: 'strict-dataAction',
+        genesysSvgPool: {},
+        genesysTextPool: null,
+        genesysVariantPool: null,
+        genesysProfiles: null
+      };
+
+      window.__CF_LOAD_STEP__ = function (pct, label, detail) {
+        var clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        if (barEl) barEl.style.width = clamped + '%';
+        if (pctEl) pctEl.textContent = Math.round(clamped) + '%';
+        if (stepEl && label) stepEl.textContent = label;
+        if (detailEl && detail !== undefined) detailEl.textContent = detail;
+      };
+
+      window.__CF_LOAD_ERROR__ = function (msg) {
+        if (!errEl) return;
+        errEl.style.display = 'block';
+        errEl.textContent = 'Fehler beim Laden: ' + String(msg || 'Unbekannter Fehler');
+      };
+
+      window.__CF_LOAD_DONE__ = function () {
+        bootDone = true;
+        window.__CF_LOAD_STEP__(100, 'Callflow Explorer bereit', '');
+        if (!overlayEl) return;
+        requestAnimationFrame(function () {
+          overlayEl.classList.add('cf-loader-hidden');
+          setTimeout(function () {
+            if (overlayEl) overlayEl.style.display = 'none';
+          }, 220);
+        });
+      };
+
+      window.addEventListener('error', function (ev) {
+        if (!bootDone) {
+          window.__CF_LOAD_ERROR__((ev && ev.message) || 'Skriptfehler beim Initialisieren');
+        }
+      });
+
+      window.__CF_SET_META__ = function (meta) {
+        if (meta && typeof meta === 'object') {
+          Object.assign(window.__CF_PAYLOAD__, meta);
+        }
+      };
+      window.__CF_PUSH_VIEWS__ = function (arr) {
+        if (!Array.isArray(arr)) return;
+        var target = window.__CF_PAYLOAD__.views;
+        for (var i = 0; i < arr.length; i++) target.push(arr[i]);
+      };
+      window.__CF_MERGE_POOL__ = function (poolKey, obj) {
+        if (!obj || typeof obj !== 'object') return;
+        if (!window.__CF_PAYLOAD__[poolKey] || typeof window.__CF_PAYLOAD__[poolKey] !== 'object') {
+          window.__CF_PAYLOAD__[poolKey] = {};
+        }
+        Object.assign(window.__CF_PAYLOAD__[poolKey], obj);
+      };
+      window.__CF_SET_ANALYSIS_BASE__ = function (base) {
+        window.__CF_PAYLOAD__.analysis = base;
+      };
+      window.__CF_PUSH_ANALYSIS_LIST__ = function (field, arr) {
+        var an = window.__CF_PAYLOAD__.analysis;
+        if (!an || !Array.isArray(arr)) return;
+        if (!Array.isArray(an[field])) an[field] = [];
+        for (var i = 0; i < arr.length; i++) an[field].push(arr[i]);
+      };
+      window.__CF_MERGE_ANALYSIS_REC__ = function (field, obj) {
+        var an = window.__CF_PAYLOAD__.analysis;
+        if (!an || !obj || typeof obj !== 'object') return;
+        if (!an[field] || typeof an[field] !== 'object') an[field] = {};
+        Object.assign(an[field], obj);
+      };
+      window.__CF_PUSH_INV__ = function (field, arr) {
+        var an = window.__CF_PAYLOAD__.analysis;
+        if (!an || !an.inventoryBundle || !Array.isArray(arr)) return;
+        if (!Array.isArray(an.inventoryBundle[field])) an.inventoryBundle[field] = [];
+        var target = an.inventoryBundle[field];
+        for (var i = 0; i < arr.length; i++) target.push(arr[i]);
+      };
+      window.__CF_PUSH_SEARCH__ = function (arr) {
+        if (!Array.isArray(arr)) return;
+        var target = window.__CF_PAYLOAD__.globalSearchIndex;
+        for (var i = 0; i < arr.length; i++) target.push(arr[i]);
+      };
+
+      window.__CF_LOAD_STEP__(5, 'Lade Basis-Konfiguration…', '${effectiveViews.length} Ansichten vorbereitet');
+    })();
+  </script>\n`);
+
+    const metaPayload = {
+      initialViewKey: 'welcome',
+      defaultTargetViewKey: targetViewKey,
+      mainViewKey: mainView ? mainView.key : null,
+      mainViewLabel: mainView ? mainView.label : null,
+      welcomeSummary: {
+        title: diagramTitle || 'Callflow',
+        viewCount: effectiveViews.length,
+        scriptCount,
+        hasMultiViews: effectiveViews.length > 1,
+      },
+      initialMasterDensity,
+      hasBothMasterVariants: hasCompactMaster && hasDetailedMaster,
+      initialPathColorMode,
+      initialSurface: canvasSurface,
+      initialHiddenNodeTypes,
+      initialIsolateSubgraph,
+      drillTargetsByNodeId,
+      viewKeyByScriptNumber,
+      nodeTypeOptions: SMART_COLOR_NODE_TYPE_OPTIONS,
+      semanticPalettes: SEMANTIC_PALETTES,
+      includeOriginalScripts: hasOriginalScriptsEnabled,
+      rawScriptsByNumber: hasOriginalScriptsEnabled ? {} : null,
+      hasGenesysViews,
+      initialGenesysProfile,
+      genesysTextPool: options?.genesysTextPool ? {} : null,
+      genesysVariantPool: options?.genesysVariantPool ? {} : null,
+      genesysProfiles: options?.genesysProfiles ? {} : null,
+    };
+
+    parts.push('<script data-cf-chunk="1">__CF_SET_META__(', safeJsonLiteral(metaPayload), ');');
+    pushLoaderProgressCall(parts, 8, 'Metadaten & Navigation geladen', `${effectiveViews.length} Ansichten`);
+    parts.push('</script>\n');
+
+    pushChunkedScriptArray(
       parts,
-      (options?.genesysVariantPool as Record<string, unknown> | undefined) || null
+      '__CF_PUSH_VIEWS__(',
+      serializedViews,
+      8,
+      45,
+      'Lade Callflow-Ansichten…',
+      'Ansichten'
     );
-    parts.push(',"genesysProfiles":');
-    pushChunkedJsonRecord(
+
+    pushChunkedScriptRecord(
       parts,
-      (options?.genesysProfiles as Record<string, unknown> | undefined) || null
+      '__CF_MERGE_POOL__("genesysSvgPool",',
+      serializedGenesysSvgPool,
+      45,
+      62,
+      'Lade Genesys Ziel-Diagramme…',
+      'Diagramme'
     );
-    parts.push('}');
+
+    pushChunkedScriptRecord(
+      parts,
+      '__CF_MERGE_POOL__("genesysTextPool",',
+      options?.genesysTextPool || null,
+      62,
+      72,
+      'Lade Genesys Archy YAML & flowIR…',
+      'Artefakte'
+    );
+
+    pushChunkedScriptRecord(
+      parts,
+      '__CF_MERGE_POOL__("genesysVariantPool",',
+      (options?.genesysVariantPool as Record<string, unknown> | undefined) || null,
+      72,
+      76,
+      'Lade Genesys Migrations-Varianten…',
+      'Varianten'
+    );
+
+    pushChunkedScriptRecord(
+      parts,
+      '__CF_MERGE_POOL__("genesysProfiles",',
+      (options?.genesysProfiles as Record<string, unknown> | undefined) || null,
+      76,
+      78,
+      'Lade Genesys Profil-Übersicht…',
+      'Profile'
+    );
+
+    pushChunkedAnalysisScripts(parts, enrichedAnalysis, 78, 88);
+
+    pushChunkedScriptArray(
+      parts,
+      '__CF_PUSH_SEARCH__(',
+      options?.globalSearchIndex || [],
+      88,
+      91,
+      'Lade globalen Suchindex…',
+      'Such-Einträge'
+    );
+
+    if (hasOriginalScriptsEnabled && sanitizedRawScriptsByNumber) {
+      pushChunkedScriptRecord(
+        parts,
+        '__CF_MERGE_POOL__("rawScriptsByNumber",',
+        sanitizedRawScriptsByNumber,
+        91,
+        94,
+        'Lade Original-Skripte…',
+        'Skripte'
+      );
+    }
   };
 
   const hasMultiViews = effectiveViews.length > 1;
@@ -6032,9 +6314,137 @@ export function generateInteractiveCallflowHtmlParts(
       aside { width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }
       .facts-grid { grid-template-columns: 1fr; }
     }
+    #cf-loader-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: var(--bg-app);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      opacity: 1;
+      transition: opacity 0.2s ease;
+    }
+    #cf-loader-overlay.cf-loader-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .cf-loader-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--bg-header);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 22px 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .cf-loader-head {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+    }
+    .cf-loader-spinner {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid var(--border-strong);
+      border-top-color: var(--accent-border);
+      animation: cf-spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes cf-spin {
+      to { transform: rotate(360deg); }
+    }
+    .cf-loader-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text-main);
+      line-height: 1.25;
+    }
+    .cf-loader-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .cf-loader-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-seg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    #cf-loader-bar-fill {
+      height: 100%;
+      width: 3%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-border));
+      transition: width 0.14s ease-out;
+    }
+    .cf-loader-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+    }
+    #cf-loader-step {
+      color: var(--text-main);
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #cf-loader-pct {
+      color: var(--accent-text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    #cf-loader-detail {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      min-height: 16px;
+    }
+    #cf-loader-error {
+      display: none;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--err-border);
+      background: var(--err-bg);
+      color: var(--err-text);
+      font-size: 11.5px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
+  <div id="cf-loader-overlay" role="status" aria-live="polite" aria-label="Callflow wird geladen">
+    <div class="cf-loader-card">
+      <div class="cf-loader-head">
+        <div class="cf-loader-spinner" aria-hidden="true"></div>
+        <div style="min-width:0;flex:1;">
+          <div class="cf-loader-title">${safeTitle}</div>
+          <div class="cf-loader-sub">Interaktiver Callflow Explorer wird geladen…</div>
+        </div>
+      </div>
+      <div class="cf-loader-track"><div id="cf-loader-bar-fill"></div></div>
+      <div class="cf-loader-meta">
+        <span id="cf-loader-step">Datei wird vom Browser eingelesen…</span>
+        <span id="cf-loader-pct">2%</span>
+      </div>
+      <div id="cf-loader-detail">${effectiveViews.length} Ansichten · Offline-Paket</div>
+      <div id="cf-loader-error"></div>
+    </div>
+  </div>
   <header>
     <div class="brand">${safeTitle} · Interaktiver Explorer</div>
     <div class="controls">
@@ -6404,11 +6814,14 @@ export function generateInteractiveCallflowHtmlParts(
       </div>
     </div>
   </div>
-
+`);
+  pushChunkedPayloadScripts(htmlParts);
+  htmlParts.push(`
   <script>
-    const PAYLOAD = `);
-  pushPayloadJsonParts(htmlParts);
-  htmlParts.push(`;
+    const PAYLOAD = window.__CF_PAYLOAD__;
+    if (typeof window.__CF_LOAD_STEP__ === 'function') {
+      window.__CF_LOAD_STEP__(96, 'Initialisiere interaktive Oberfläche…', (PAYLOAD.views ? PAYLOAD.views.length : 0) + ' Ansichten geladen');
+    }
     const viewsByKey = new Map(PAYLOAD.views.map(v => [v.key, v]));
     let isDarkSurface = PAYLOAD.initialSurface !== 'light';
     let activePlatformMode = 'avaya';
@@ -6427,6 +6840,188 @@ export function generateInteractiveCallflowHtmlParts(
         return PAYLOAD.genesysTextPool[textKey];
       }
       return '';
+    }
+
+    function applyProfileMetaFlagsToFlowIr(irObj, profileKey) {
+      if (!irObj || typeof irObj !== 'object') return irObj;
+      const meta = Object.assign({}, irObj.meta || {});
+      if (profileKey === 'placeholder') {
+        meta.compatibilityStubMode = true;
+        delete meta.resolvedTargetMode;
+        delete meta.holidayLookupTarget;
+      } else if (profileKey === 'strict-review') {
+        meta.compatibilityStubMode = false;
+        delete meta.resolvedTargetMode;
+        delete meta.holidayLookupTarget;
+      } else if (profileKey === 'strict-dataTable') {
+        meta.compatibilityStubMode = false;
+        meta.resolvedTargetMode = true;
+        meta.holidayLookupTarget = 'dataTable';
+      } else {
+        meta.compatibilityStubMode = false;
+        meta.resolvedTargetMode = true;
+        meta.holidayLookupTarget = 'dataAction';
+      }
+      return Object.assign({}, irObj, { meta: meta });
+    }
+
+    function hydrateFlowIrJsonForProfile(rawFlowIrJson, profileKey, pretty) {
+      if (!rawFlowIrJson) return '';
+      try {
+        const parsed = typeof rawFlowIrJson === 'string' ? JSON.parse(rawFlowIrJson) : rawFlowIrJson;
+        const withMeta = applyProfileMetaFlagsToFlowIr(parsed, profileKey);
+        return pretty ? JSON.stringify(withMeta, null, 2) : JSON.stringify(withMeta);
+      } catch {
+        return typeof rawFlowIrJson === 'string' ? rawFlowIrJson : '';
+      }
+    }
+
+    function renderFlowIrAsAvayaYaml(flowIrInput, profileKey) {
+      if (!flowIrInput) return '';
+      let ir = null;
+      try {
+        ir = typeof flowIrInput === 'string' ? JSON.parse(flowIrInput) : flowIrInput;
+      } catch {
+        return '';
+      }
+      if (!ir || typeof ir !== 'object' || !ir.meta) return '';
+      ir = applyProfileMetaFlagsToFlowIr(ir, profileKey);
+      const escY = function (s) {
+        return String(s == null ? '' : s).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"').replace(/\\r?\\n/g, ' ');
+      };
+      const lines = [];
+      lines.push('flowIR:');
+      lines.push('  meta:');
+      lines.push('    flowId: "' + escY(ir.meta.flowId) + '"');
+      lines.push('    sourceSystem: "' + escY(ir.meta.sourceSystem) + '"');
+      lines.push('    targetSystem: "' + escY(ir.meta.targetSystem) + '"');
+      lines.push('    sourceScript: "' + escY(ir.meta.sourceScript) + '"');
+      lines.push('    entryNodeId: "' + escY(ir.meta.entryNodeId) + '"');
+      lines.push('    language: "' + escY(ir.meta.language) + '"');
+      lines.push('    version: "' + escY(ir.meta.version) + '"');
+      lines.push('    compatibilityStubMode: ' + (ir.meta.compatibilityStubMode ? 'true' : 'false'));
+      if (ir.meta.resolvedTargetMode) {
+        lines.push('    resolvedTargetMode: true');
+        if (ir.meta.holidayLookupTarget) {
+          lines.push('    holidayLookupTarget: "' + escY(ir.meta.holidayLookupTarget) + '"');
+        }
+      }
+      if (Array.isArray(ir.meta.prunedUnreachableTasks) && ir.meta.prunedUnreachableTasks.length > 0) {
+        lines.push('    prunedUnreachableTasks:');
+        for (let i = 0; i < ir.meta.prunedUnreachableTasks.length; i++) {
+          const pt = ir.meta.prunedUnreachableTasks[i];
+          lines.push('      - refId: "' + escY(pt.refId) + '"');
+          lines.push('        originalTarget: "' + escY(pt.originalTarget) + '"');
+          lines.push('        reason: "' + escY(pt.reason) + '"');
+        }
+      }
+      lines.push('');
+      lines.push('  variables:');
+      const vars = Array.isArray(ir.variables) ? ir.variables : [];
+      if (vars.length === 0) {
+        lines.push('    []');
+      } else {
+        for (let i = 0; i < vars.length; i++) {
+          const v = vars[i];
+          lines.push('    - id: "' + escY(v.id) + '"');
+          lines.push('      name: "' + escY(v.name) + '"');
+          lines.push('      scope: "' + escY(v.scope) + '"');
+          lines.push('      category: "' + escY(v.category) + '"');
+          if (v.owner) lines.push('      owner: "' + escY(v.owner) + '"');
+          lines.push('      type: "' + escY(v.type) + '"');
+          lines.push('      initialValue: ' + (typeof v.initialValue === 'string' ? ('"' + escY(v.initialValue) + '"') : String(v.initialValue)));
+          if (v.source) {
+            lines.push('      source:');
+            lines.push('        origin: "' + escY(v.source.origin) + '"');
+            lines.push('        originalName: "' + escY(v.source.originalName) + '"');
+          }
+          if (v.sourceTrace) {
+            lines.push('      sourceTrace:');
+            lines.push('        script: "' + escY(v.sourceTrace.script) + '"');
+            if (v.sourceTrace.section) lines.push('        section: "' + escY(v.sourceTrace.section) + '"');
+            lines.push('        lineStart: ' + v.sourceTrace.lineStart);
+            lines.push('        lineEnd: ' + v.sourceTrace.lineEnd);
+          }
+        }
+      }
+      lines.push('');
+      lines.push('  nodes:');
+      const nodes = Array.isArray(ir.nodes) ? ir.nodes : [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        lines.push('    - id: "' + escY(n.id) + '"');
+        lines.push('      kind: "' + escY(n.kind) + '"');
+        if (n.actionType) lines.push('      actionType: "' + escY(n.actionType) + '"');
+        lines.push('      name: "' + escY(n.name) + '"');
+        lines.push('      terminal: ' + (n.terminal ? 'true' : 'false'));
+        if (n.resolvedTargetType) lines.push('      resolvedTargetType: "' + escY(n.resolvedTargetType) + '"');
+        if (n.condition) {
+          lines.push('      condition:');
+          lines.push('        expr: "' + escY(n.condition.expr) + '"');
+          if (n.condition.sourceExpr) lines.push('        sourceExpr: "' + escY(n.condition.sourceExpr) + '"');
+        }
+        if (n.expression) {
+          lines.push('      expression:');
+          lines.push('        expr: "' + escY(n.expression.expr) + '"');
+          if (n.expression.sourceExpr) lines.push('        sourceExpr: "' + escY(n.expression.sourceExpr) + '"');
+        }
+        if (n.integration) {
+          lines.push('      integration:');
+          lines.push('        type: "' + escY(n.integration.type) + '"');
+          lines.push('        sourceSystem: "' + escY(n.integration.sourceSystem) + '"');
+          lines.push('        targetAction: "' + escY(n.integration.targetAction) + '"');
+        }
+        if (Array.isArray(n.inputs) && n.inputs.length > 0) {
+          lines.push('      inputs:');
+          for (let j = 0; j < n.inputs.length; j++) {
+            lines.push('        - name: "' + escY(n.inputs[j].name) + '"');
+            lines.push('          expr: "' + escY(n.inputs[j].expr) + '"');
+          }
+        }
+        if (Array.isArray(n.outputs) && n.outputs.length > 0) {
+          lines.push('      outputs:');
+          for (let j = 0; j < n.outputs.length; j++) {
+            lines.push('        - name: "' + escY(n.outputs[j].name) + '"');
+            lines.push('          targetVariable: "' + escY(n.outputs[j].targetVariable) + '"');
+          }
+        }
+        if (n.errorHandling && (n.errorHandling.onError || n.errorHandling.onTimeout)) {
+          lines.push('      errorHandling:');
+          if (n.errorHandling.onError) lines.push('        onError: "' + escY(n.errorHandling.onError) + '"');
+          if (n.errorHandling.onTimeout) lines.push('        onTimeout: "' + escY(n.errorHandling.onTimeout) + '"');
+        }
+        if (n.sourceTrace) {
+          lines.push('      sourceTrace:');
+          lines.push('        script: "' + escY(n.sourceTrace.script) + '"');
+          if (n.sourceTrace.section) lines.push('        section: "' + escY(n.sourceTrace.section) + '"');
+          lines.push('        lineStart: ' + n.sourceTrace.lineStart);
+          lines.push('        lineEnd: ' + n.sourceTrace.lineEnd);
+        }
+      }
+      lines.push('');
+      lines.push('  transitions:');
+      const trans = Array.isArray(ir.transitions) ? ir.transitions : [];
+      for (let i = 0; i < trans.length; i++) {
+        const tr = trans[i];
+        lines.push('    - from: "' + escY(tr.from) + '"');
+        lines.push('      to: "' + escY(tr.to) + '"');
+        lines.push('      type: "' + escY(tr.type) + '"');
+        if (tr.matchValue !== undefined) lines.push('      matchValue: "' + escY(tr.matchValue) + '"');
+      }
+      lines.push('');
+      const deps = ir.dependencies || { subflows: [], commonModules: [], dataActions: [] };
+      lines.push('  dependencies:');
+      lines.push('    subflows: [' + (deps.subflows || []).map(function (s) { return '"' + escY(s) + '"'; }).join(', ') + ']');
+      lines.push('    commonModules: [' + (deps.commonModules || []).map(function (s) { return '"' + escY(s) + '"'; }).join(', ') + ']');
+      lines.push('    dataActions: [' + (deps.dataActions || []).map(function (s) { return '"' + escY(s) + '"'; }).join(', ') + ']');
+      return lines.join('\\n');
+    }
+
+    function expandProfileModeToken(text) {
+      if (!text || text.indexOf('{{MODE}}') === -1) return text || '';
+      const prof = PAYLOAD.genesysProfiles && PAYLOAD.genesysProfiles[activeGenesysProfile];
+      const lbl = (prof && prof.modeLabel) || activeGenesysProfile || '';
+      return text.replace(/\\{\\{MODE\\}\\}/g, lbl);
     }
 
     function resolveRawGenesysVariantForProfile(viewObj, profileKey) {
@@ -8065,8 +8660,8 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       const yamlText = variant.archyYaml || viewObj.genesysArchyYaml || '';
       const yamlFile = variant.archyFilename || viewObj.genesysArchyFilename || 'flow.yaml';
       const hasYaml = Boolean(yamlText);
-      const hasAvayaReport = Boolean(variant.avayaReport && variant.avayaReport.renderedCode);
       const hasFlowIr = Boolean(variant.flowIrJson || variant.flowIR);
+      const hasAvayaReport = Boolean(variant.avayaReport && (variant.avayaReport.renderedCode || hasFlowIr));
       const profileSum = getActiveGenesysProfileSummary();
       const hasZip = Boolean(profileSum && Array.isArray(profileSum.scripts) && profileSum.scripts.length > 0);
 
@@ -8113,7 +8708,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           genesysModeReport.style.display = 'grid';
           const renderList = function (arr) {
             if (!arr || !arr.length) return '<div style="color:var(--text-muted);">Keine offenen Einträge.</div>';
-            return '<ul>' + arr.map(function (it) { return '<li>' + escapeHtml(it) + '</li>'; }).join('') + '</ul>';
+            return '<ul>' + arr.map(function (it) { return '<li>' + escapeHtml(expandProfileModeToken(it)) + '</li>'; }).join('') + '</ul>';
           };
           genesysModeReport.innerHTML =
             '<div class="genesys-summary-col"><h4>1. Kurzfazit</h4>' + renderList(activeReport.summary) + '</div>'
@@ -8125,9 +8720,13 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         }
       }
       if (genesysYamlCode) {
-        genesysYamlCode.textContent = activeGenesysPreviewTab === 'avaya'
-          ? ((variant.avayaReport && variant.avayaReport.renderedCode) || '')
-          : yamlText;
+        let previewCode = yamlText;
+        if (activeGenesysPreviewTab === 'avaya') {
+          previewCode = (variant.avayaReport && variant.avayaReport.renderedCode)
+            || renderFlowIrAsAvayaYaml(variant.flowIrJson || variant.flowIR, activeGenesysProfile)
+            || '';
+        }
+        genesysYamlCode.textContent = previewCode;
       }
       if (!hasYaml && !hasAvayaReport && genesysYamlDrawer) genesysYamlDrawer.classList.remove('open');
     }
@@ -11443,16 +12042,9 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         const variant = getActiveGenesysVariant(v);
         if (!variant || (!variant.flowIrJson && !variant.flowIR)) return;
         const fname = variant.flowIRFilename || 'flowIR.json';
-        let jsonText = '';
-        if (variant.flowIrJson) {
-          try {
-            jsonText = JSON.stringify(JSON.parse(variant.flowIrJson), null, 2);
-          } catch {
-            jsonText = variant.flowIrJson;
-          }
-        } else {
-          jsonText = JSON.stringify(variant.flowIR, null, 2);
-        }
+        const jsonText = variant.flowIrJson
+          ? hydrateFlowIrJsonForProfile(variant.flowIrJson, activeGenesysProfile, true)
+          : hydrateFlowIrJsonForProfile(variant.flowIR, activeGenesysProfile, true);
         const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -11474,9 +12066,10 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
             const sv = s.viewKey ? viewsByKey.get(s.viewKey) : (s.scriptNumber && PAYLOAD.viewKeyByScriptNumber ? viewsByKey.get(PAYLOAD.viewKeyByScriptNumber[s.scriptNumber]) : null);
             const rawVar = sv ? resolveRawGenesysVariantForProfile(sv, activeGenesysProfile) : null;
             if (!rawVar) return s;
+            const rawFlowIr = s.flowIrJson || resolveGenesysText(rawVar.flowIrKey, rawVar.flowIrJson);
             return Object.assign({}, s, {
               archyYaml: s.archyYaml || resolveGenesysText(rawVar.archyYamlKey, rawVar.archyYaml),
-              flowIrJson: s.flowIrJson || resolveGenesysText(rawVar.flowIrKey, rawVar.flowIrJson),
+              flowIrJson: rawFlowIr ? hydrateFlowIrJsonForProfile(rawFlowIr, activeGenesysProfile, false) : undefined,
               flowIR: s.flowIR || rawVar.flowIR,
             });
           }),
@@ -12092,7 +12685,19 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       updateMinimapViewport();
     }
 
-    bootActiveViewOnDemand();
+    try {
+      if (typeof window.__CF_LOAD_STEP__ === 'function') {
+        window.__CF_LOAD_STEP__(98, 'Bereite Startansicht vor…', (PAYLOAD.views ? PAYLOAD.views.length : 0) + ' Ansichten verfügbar');
+      }
+      bootActiveViewOnDemand();
+      if (typeof window.__CF_LOAD_DONE__ === 'function') {
+        window.__CF_LOAD_DONE__();
+      }
+    } catch (bootErr) {
+      if (typeof window.__CF_LOAD_ERROR__ === 'function') {
+        window.__CF_LOAD_ERROR__(bootErr && bootErr.message ? bootErr.message : String(bootErr));
+      }
+    }
   </script>
 </body>
 </html>`);
