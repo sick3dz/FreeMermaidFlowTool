@@ -4192,7 +4192,7 @@ function pushChunkedAnalysisScripts(
     invGenesysScripts,
     pctStart + 9,
     pctStart + 9,
-    'Lade Genesys-Readiness…',
+    'Lade Genesys-Migrationsaufwand…',
     'Skripte'
   );
   pushChunkedScriptArray(
@@ -6615,7 +6615,7 @@ export function generateInteractiveCallflowHtmlParts(
         <div class="genesys-subbar-row">
           <div class="genesys-subbar-left">
             <span class="genesys-pill" id="genesys-flow-label">Genesys Cloud Architect</span>
-            <span class="genesys-pill" id="genesys-readiness-badge">Readiness: LOW</span>
+            <span class="genesys-pill" id="genesys-readiness-badge">Migrationsaufwand: Gering</span>
             <button type="button" id="btn-genesys-yaml-status" style="display:none;padding:3px 8px;font-size:11px;font-weight:600;"></button>
             <span id="genesys-readiness-reasons" style="font-size:11px;color:var(--text-muted);"></span>
             <button type="button" id="btn-genesys-warnings" style="display:none;padding:3px 8px;font-size:11px;" class="amber"></button>
@@ -8591,9 +8591,16 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       if (genesysFlowLabel) {
         genesysFlowLabel.textContent = 'Genesys Cloud: ' + (viewObj.label || 'Flow');
       }
+      const formatEffortLevel = function (lvl) {
+        const up = String(lvl || '').toUpperCase();
+        if (up === 'HIGH' || up === 'HOCH') return 'Hoch';
+        if (up === 'MEDIUM' || up === 'MITTEL') return 'Mittel';
+        if (up === 'LOW' || up === 'GERING') return 'Gering';
+        return lvl ? String(lvl) : 'Gering';
+      };
       const rLevel = variant.readiness || viewObj.genesysReadiness || 'LOW';
       if (genesysReadinessBadge) {
-        genesysReadinessBadge.textContent = 'Readiness: ' + rLevel;
+        genesysReadinessBadge.textContent = 'Migrationsaufwand: ' + formatEffortLevel(rLevel);
         genesysReadinessBadge.className = 'genesys-pill ' + (rLevel === 'HIGH' ? 'genesys-badge-high' : rLevel === 'MEDIUM' ? 'genesys-badge-medium' : 'genesys-badge-low');
       }
 
@@ -11731,9 +11738,17 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       }
     }
 
+    function formatGenesysEffortLevel(lvl) {
+      const up = String(lvl || '').toUpperCase();
+      if (up === 'HIGH' || up === 'HOCH') return 'Hoch';
+      if (up === 'MEDIUM' || up === 'MITTEL') return 'Mittel';
+      if (up === 'LOW' || up === 'GERING') return 'Gering';
+      return lvl ? String(lvl) : '';
+    }
+
     function invStatusBadgeClass(st) {
-      if (st === 'missing' || st === 'blocker' || st === 'error' || st === 'HIGH') return 'inv-status-missing';
-      if (st === 'deprecated' || st === 'unused' || st === 'warning' || st === 'MEDIUM' || st === 'review') return 'inv-status-warn';
+      if (st === 'missing' || st === 'blocker' || st === 'error' || st === 'HIGH' || st === 'Hoch') return 'inv-status-missing';
+      if (st === 'deprecated' || st === 'unused' || st === 'warning' || st === 'MEDIUM' || st === 'Mittel' || st === 'review') return 'inv-status-warn';
       if (st === 'deactivated' || st === 'unreferenced_or_orphan_candidate') return 'inv-status-muted';
       return 'inv-status-active';
     }
@@ -11777,7 +11792,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         }
         parts.push(combinedIssues + ' Befunde & Auffälligkeiten');
         if (fullBundle.genesysMigration && fullBundle.genesysMigration.overallReadiness) {
-          parts.push('Genesys ' + fullBundle.genesysMigration.overallReadiness);
+          parts.push('Migrationsaufwand: ' + formatGenesysEffortLevel(fullBundle.genesysMigration.overallReadiness));
         }
         parts.push('Schema v' + (fullBundle.schemaVersion || '1.8.0'));
         invModalSubtitle.textContent = parts.join(' · ');
@@ -11980,7 +11995,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
                   + ((s.missingTargets && s.missingTargets.length) ? '<div style="color:#fb7185;">Fehlend: ' + esc(s.missingTargets.join(', ')) + '</div>' : '')
                 + '</td>'
                 + '<td style="font-size:10.5px;max-width:220px;word-break:break-word;">' + esc(s.scheduleSummary || '—') + '</td>'
-                + '<td style="white-space:nowrap;font-size:10.5px;">' + (s.genesysReadiness ? '<span class="inv-status-pill ' + invStatusBadgeClass(s.genesysReadiness) + '">' + esc(s.genesysReadiness) + '</span>' : '—') + '</td>'
+                + '<td style="white-space:nowrap;font-size:10.5px;">' + (s.genesysReadiness ? '<span class="inv-status-pill ' + invStatusBadgeClass(s.genesysReadiness) + '">' + esc(formatGenesysEffortLevel(s.genesysReadiness)) + '</span>' : '—') + '</td>'
                 + '<td><button type="button" class="btn-inv-jump" data-jscript="' + esc(s.scriptNumber) + '" data-jname="' + esc(s.scriptName || s.scriptNumber) + '" style="padding:2px 7px;font-size:10.5px;">→</button></td>'
               + '</tr>'
             ).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Keine Skripte für diesen Filter.</td></tr>')
@@ -12063,18 +12078,18 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           const gSum = gm.summary || {};
           html += '<div style="font-size:11.5px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums;">'
             + '<span><strong>Modus:</strong> ' + esc(gm.modeLabel || '') + '</span>'
-            + '<span>· <strong>Readiness:</strong> ' + esc(gm.overallReadiness || 'LOW') + '</span>'
-            + '<span>· LOW ' + (gSum.lowCount || 0) + ' / MED ' + (gSum.mediumCount || 0) + ' / HIGH ' + (gSum.highCount || 0) + '</span>'
+            + '<span>· <strong>Gesamt-Migrationsaufwand:</strong> ' + esc(formatGenesysEffortLevel(gm.overallReadiness || 'LOW')) + '</span>'
+            + '<span>· Gering ' + (gSum.lowCount || 0) + ' / Mittel ' + (gSum.mediumCount || 0) + ' / Hoch ' + (gSum.highCount || 0) + '</span>'
             + '<span>· YAML valide: ' + (gSum.yamlValidScriptCount || 0) + '/' + (gSum.totalScripts || gScripts.length) + '</span>'
             + '<span>· Holiday-DB: ' + (gSum.holidayResolvedCount || 0) + ' aufgelöst / ' + (gSum.holidayReviewCount || 0) + ' Review</span>'
             + '</div>';
         }
-        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Genesys Cloud Skript-Readiness &amp; Archy-YAML (' + gScripts.length + ')</div>'
-          + '<table class="inv-table"><thead><tr><th>Skript</th><th>Readiness</th><th>Archy-YAML</th><th>YAML / Befunde</th><th style="text-align:right;">Aktionen / APIs</th><th>Gründe</th><th></th></tr></thead><tbody>'
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Genesys Cloud Migrationsaufwand &amp; Archy-YAML (' + gScripts.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Skript</th><th>Migrationsaufwand</th><th>Archy-YAML</th><th>YAML / Befunde</th><th style="text-align:right;">Aktionen / APIs</th><th>Aufwands-Gründe</th><th></th></tr></thead><tbody>'
           + (gScripts.length ? gScripts.map(gs =>
               '<tr>'
                 + '<td><strong>' + esc(gs.scriptNumber) + '</strong> ' + esc(gs.scriptName || '') + '</td>'
-                + '<td><span class="inv-status-pill ' + invStatusBadgeClass(gs.readiness) + '">' + esc(gs.readiness) + '</span></td>'
+                + '<td><span class="inv-status-pill ' + invStatusBadgeClass(gs.readiness) + '">' + esc(formatGenesysEffortLevel(gs.readiness)) + '</span></td>'
                 + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(gs.archyFilename || '') + '</td>'
                 + '<td style="white-space:nowrap;font-size:10.5px;">' + (gs.yamlValid ? 'YAML OK' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler')) + ' · ' + (gs.warningCount || 0) + ' Warn. · ' + (gs.irFindingCount || 0) + ' IR</td>'
                 + '<td style="text-align:right;font-family:ui-monospace,monospace;white-space:nowrap;">' + (gs.actionCount || 0) + ' / ' + (gs.externalApiCount || 0) + '</td>'

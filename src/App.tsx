@@ -5577,9 +5577,9 @@ function OfflineStudioApp() {
                         : undefined,
                       readiness: tr.overallReadiness,
                       readinessReasons: [
-                        `LOW ${tr.summary.lowCount}`,
-                        `MEDIUM ${tr.summary.mediumCount}`,
-                        `HIGH ${tr.summary.highCount}`,
+                        `Gering ${tr.summary.lowCount}`,
+                        `Mittel ${tr.summary.mediumCount}`,
+                        `Hoch ${tr.summary.highCount}`,
                         `Common Modules: ${tr.summary.commonModuleCount}`,
                       ],
                     });
@@ -6107,7 +6107,7 @@ function OfflineStudioApp() {
             <button
               type="button"
               onClick={() => handleSwitchPlatformViewMode('genesys')}
-              title="Deterministische Genesys Cloud Architect Ziel-Ansicht (Diagramm, Readiness & Archy YAML)"
+              title="Deterministische Genesys Cloud Architect Ziel-Ansicht (Diagramm, Migrationsaufwand & Archy YAML)"
               className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 platformViewMode === 'genesys'
                   ? 'bg-orange-600 text-white shadow-xs'

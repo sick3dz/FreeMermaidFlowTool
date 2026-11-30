@@ -28,6 +28,7 @@ import {
   ResolvedTargetConfig,
   classifyFlowIRFinding,
   exportAllArchyYamlsZipBlob,
+  formatGenesysEffortLevel,
   isRecognizedHolidayDbVarName,
   normalizeWarningClass,
   validateArchyYaml,
@@ -519,10 +520,10 @@ export const GenesysMigrationBar: React.FC<GenesysMigrationBarProps> = ({
             title={
               !isMasterView && effectiveScript
                 ? effectiveScript.readinessReasons.join(' · ')
-                : `LOW: ${translation.summary.lowCount} · MEDIUM: ${translation.summary.mediumCount} · HIGH: ${translation.summary.highCount}`
+                : `Gering: ${translation.summary.lowCount} · Mittel: ${translation.summary.mediumCount} · Hoch: ${translation.summary.highCount}`
             }
           >
-            Readiness: {displayedReadiness}
+            Migrationsaufwand: {formatGenesysEffortLevel(displayedReadiness)}
           </span>
 
           <button
@@ -557,7 +558,7 @@ export const GenesysMigrationBar: React.FC<GenesysMigrationBarProps> = ({
 
           {isMasterView ? (
             <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden xl:inline">
-              LOW {translation.summary.lowCount} · MED {translation.summary.mediumCount} · HIGH{' '}
+              Gering {translation.summary.lowCount} · Mittel {translation.summary.mediumCount} · Hoch{' '}
               {translation.summary.highCount} · Common Modules:{' '}
               {translation.summary.commonModuleCount}
             </span>
@@ -751,7 +752,7 @@ export const GenesysMigrationBar: React.FC<GenesysMigrationBarProps> = ({
             disabled={isExportingZip}
             title={
               translation.summary.yamlErrorCount === 0
-                ? 'Alle generierten Archy-YAML-Dateien + flowIR v1.1 + Readiness-Übersicht als ZIP aus dem RAM herunterladen'
+                ? 'Alle generierten Archy-YAML-Dateien + flowIR v1.1 + Migrationsaufwand-Übersicht als ZIP aus dem RAM herunterladen'
                 : `Hinweis: ${translation.summary.yamlErrorCount} Schema-Fehler im Workspace — ZIP-Export bleibt trotzdem möglich`
             }
             className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"

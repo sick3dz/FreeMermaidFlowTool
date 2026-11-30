@@ -116,6 +116,24 @@ export {
 
 export type GenesysReadinessLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 
+export function formatGenesysEffortLevel(
+  level?: GenesysReadinessLevel | string | null
+): string {
+  switch (String(level || '').toUpperCase()) {
+    case 'HIGH':
+    case 'HOCH':
+      return 'Hoch';
+    case 'MEDIUM':
+    case 'MITTEL':
+      return 'Mittel';
+    case 'LOW':
+    case 'GERING':
+      return 'Gering';
+    default:
+      return level ? String(level) : '';
+  }
+}
+
 export type GenesysActionKind =
   | 'playAudio'
   | 'collectInput'
@@ -2190,8 +2208,9 @@ function generateSingleScriptGenesysMermaid(script: GenesysScriptTranslation): s
   const graph = script.migrationGraph;
   const lines: string[] = [];
   lines.push('flowchart TD');
+  const effortLabel = formatGenesysEffortLevel(script.readiness);
   lines.push(
-    `  %% Genesys Cloud Architect Ziel-Flow (${script.fileName} | Readiness: ${script.readiness} | Branches: ${graph.diagnostics.branchNodeCount} | Dead Paths Pruned: ${graph.diagnostics.prunedUnreachableCount})`
+    `  %% Genesys Cloud Architect Ziel-Flow (${script.fileName} | Migrationsaufwand: ${effortLabel} | Branches: ${graph.diagnostics.branchNodeCount} | Dead Paths Pruned: ${graph.diagnostics.prunedUnreachableCount})`
   );
 
   const startId = 'GC_START';
@@ -2201,7 +2220,7 @@ function generateSingleScriptGenesysMermaid(script: GenesysScriptTranslation): s
     ? 'Common Module Flow'
     : 'Architect Reusable Task';
   lines.push(
-    `  ${startId}(["${escapeMermaidLabel(`${entryTag}: ${script.cleanName} [${script.readiness}]`)}"])`
+    `  ${startId}(["${escapeMermaidLabel(`${entryTag}: ${script.cleanName} [${effortLabel}]`)}"])`
   );
 
   const classBuckets: Record<string, string[]> = {
@@ -2642,7 +2661,7 @@ function generateWorkspaceOverviewGenesysMermaid(
   const lines: string[] = [];
   lines.push('flowchart TD');
   lines.push(
-    `  %% Genesys Cloud CX Gesamt-Architektur (${workspace.summary.totalScripts} Skripte | Overall Readiness: ${workspace.overallReadiness})`
+    `  %% Genesys Cloud CX Gesamt-Architektur (${workspace.summary.totalScripts} Skripte | Gesamt-Migrationsaufwand: ${formatGenesysEffortLevel(workspace.overallReadiness)})`
   );
 
   if (workspace.scripts.length === 0) {
@@ -2686,7 +2705,9 @@ function generateWorkspaceOverviewGenesysMermaid(
   for (const script of selectedScripts.values()) {
     const id = toSafeMermaidId('GC_FLOW', script.scriptKey);
     scriptNodeIdByKey.set(script.scriptKey, id);
-    const label = escapeMermaidLabel(`${script.cleanName} [${script.readiness}]`);
+    const label = escapeMermaidLabel(
+      `${script.cleanName} [${formatGenesysEffortLevel(script.readiness)}]`
+    );
 
     if (script.isEntryPoint) {
       lines.push(`  ${id}(["Inbound Call Flow: ${label}"])`);
@@ -4726,15 +4747,15 @@ export async function exportAllArchyYamlsZipBlob(
     '# Genesys Cloud Architect (Archy YAML) Migrations-Paket',
     '',
     `- **Erzeugt am:** ${translation.generatedAt}`,
-    `- **Gesamt-Komplexität (Readiness):** ${translation.overallReadiness}`,
-    `- **Skripte gesamt:** ${translation.summary.totalScripts} (LOW: ${translation.summary.lowCount} · MEDIUM: ${translation.summary.mediumCount} · HIGH: ${translation.summary.highCount})`,
+    `- **Gesamt-Migrationsaufwand:** ${formatGenesysEffortLevel(translation.overallReadiness)}`,
+    `- **Skripte gesamt:** ${translation.summary.totalScripts} (Gering: ${translation.summary.lowCount} · Mittel: ${translation.summary.mediumCount} · Hoch: ${translation.summary.highCount})`,
     `- **Common Module Kandidaten (>= 3 Aufrufe):** ${translation.summary.commonModuleCount}`,
     `- **Bereinigte Dead Paths (nach terminalen Aktionen):** ${translation.summary.totalPrunedDeadPaths}`,
     `- **Normalisierte Rufnummern-/CDN-Ziele:** ${translation.summary.totalNormalizedTargets}`,
     `- **Warnungen:** ${translation.summary.totalWarnings} (Rückwärts-GOTO: ${translation.summary.backwardGotoScripts} · Multi-Skillset: ${translation.summary.multiSkillsetScripts} · Broken Links: ${translation.summary.brokenLinks})`,
     `- **Archy-YAML-Validierung:** ${translation.summary.yamlValidScriptCount}/${translation.summary.totalScripts} valide (${translation.summary.yamlErrorCount} Schema-Fehler)`,
     '',
-    '| Avaya Datei | Archy YAML | Migrations-Graph (IR) | Readiness | YAML-Status | Branches | Dead Paths | Gründe |',
+    '| Avaya Datei | Archy YAML | Migrations-Graph (IR) | Migrationsaufwand | YAML-Status | Branches | Dead Paths | Gründe |',
     '| --- | --- | --- | --- | --- | ---: | ---: | --- |',
   ];
 
@@ -4743,7 +4764,7 @@ export async function exportAllArchyYamlsZipBlob(
       ? 'Valide'
       : `${s.yamlValidation.errors.length} Fehler`;
     readmeLines.push(
-      `| \`${s.fileName}\` | \`archy-flows/${s.archyFilename}\` | \`migration-graphs/${s.cleanName}.graph.json\` | **${s.readiness}** | ${yamlBadge} | ${s.migrationGraph.diagnostics.branchNodeCount} | ${s.metrics.prunedDeadPathCount} | ${s.readinessReasons.join('; ')} |`
+      `| \`${s.fileName}\` | \`archy-flows/${s.archyFilename}\` | \`migration-graphs/${s.cleanName}.graph.json\` | **${formatGenesysEffortLevel(s.readiness)}** | ${yamlBadge} | ${s.migrationGraph.diagnostics.branchNodeCount} | ${s.metrics.prunedDeadPathCount} | ${s.readinessReasons.join('; ')} |`
     );
   }
 

@@ -27,6 +27,7 @@ import {
 import {
   GenesysWorkspaceTranslation,
   ResolvedTargetConfig,
+  formatGenesysEffortLevel,
 } from '../utils/genesysMigrationAnalyzer';
 import {
   INVENTORY_CATEGORY_LABELS,
@@ -289,6 +290,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         (s.missingTargets || []).join(' '),
         s.scheduleSummary,
         s.genesysReadiness || '',
+        formatGenesysEffortLevel(s.genesysReadiness),
         s.genesysArchyFilename || '',
       ]
         .join(' ')
@@ -331,6 +333,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         gs.fileName,
         gs.archyFilename,
         gs.readiness,
+        formatGenesysEffortLevel(gs.readiness),
         (gs.readinessReasons || []).join(' '),
       ]
         .join(' ')
@@ -566,7 +569,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className={readinessTextColor(fullBundle.genesysMigration.overallReadiness)}>
-                    Genesys {fullBundle.genesysMigration.overallReadiness}
+                    Migrationsaufwand: {formatGenesysEffortLevel(fullBundle.genesysMigration.overallReadiness)}
                   </span>
                 </>
               )}
@@ -1368,7 +1371,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             {sc.genesysReadiness ? (
                               <>
                                 <span className={`font-semibold ${readinessTextColor(sc.genesysReadiness)}`}>
-                                  {sc.genesysReadiness}
+                                  {formatGenesysEffortLevel(sc.genesysReadiness)}
                                 </span>
                                 <span className="text-slate-600 mx-1">·</span>
                                 <span className={sc.genesysYamlValid ? 'text-emerald-400' : 'text-rose-400'}>
@@ -1578,15 +1581,15 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     </div>
                     <span className="text-slate-700">·</span>
                     <div>
-                      <span className="text-slate-400">Gesamt-Readiness: </span>
+                      <span className="text-slate-400">Gesamt-Migrationsaufwand: </span>
                       <span className={`font-semibold ${readinessTextColor(fullBundle.genesysMigration.overallReadiness)}`}>
-                        {fullBundle.genesysMigration.overallReadiness}
+                        {formatGenesysEffortLevel(fullBundle.genesysMigration.overallReadiness)}
                       </span>
                     </div>
                     <span className="text-slate-700">·</span>
                     <div className="text-slate-300">
-                      LOW {fullBundle.genesysMigration.summary.lowCount} / MEDIUM{' '}
-                      {fullBundle.genesysMigration.summary.mediumCount} / HIGH{' '}
+                      Gering {fullBundle.genesysMigration.summary.lowCount} / Mittel{' '}
+                      {fullBundle.genesysMigration.summary.mediumCount} / Hoch{' '}
                       {fullBundle.genesysMigration.summary.highCount}
                     </div>
                     <span className="text-slate-700">·</span>
@@ -1606,7 +1609,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     <div className="flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-indigo-400" />
                       <h3 className="text-sm font-semibold text-slate-100">
-                        Genesys Cloud Skript-Readiness &amp; Archy-YAML ({filteredGenesysScripts.length})
+                        Genesys Cloud Migrationsaufwand &amp; Archy-YAML ({filteredGenesysScripts.length})
                       </h3>
                     </div>
                     <div className="border border-slate-800 rounded-xl overflow-x-auto bg-slate-950/60">
@@ -1614,11 +1617,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         <thead className="bg-slate-950 border-b border-slate-800 text-[11px] font-semibold text-slate-400">
                           <tr>
                             <th className="py-2.5 pl-4 pr-3">Skript</th>
-                            <th className="py-2.5 px-3">Readiness</th>
+                            <th className="py-2.5 px-3">Migrationsaufwand</th>
                             <th className="py-2.5 px-3">Archy-YAML</th>
                             <th className="py-2.5 px-3">YAML / FlowIR</th>
                             <th className="py-2.5 px-3 text-right tabular-nums">Aktionen / APIs</th>
-                            <th className="py-2.5 px-3">Readiness-Gründe</th>
+                            <th className="py-2.5 px-3">Aufwands-Gründe</th>
                             <th className="py-2.5 pl-3 pr-4 text-right" />
                           </tr>
                         </thead>
@@ -1633,7 +1636,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                                 <div className="font-mono text-[10px] text-slate-500">{gs.fileName}</div>
                               </td>
                               <td className={`py-2 px-3 font-semibold whitespace-nowrap ${readinessTextColor(gs.readiness)}`}>
-                                {gs.readiness}
+                                {formatGenesysEffortLevel(gs.readiness)}
                                 {gs.isCommonModuleTarget && (
                                   <div className="text-[10px] font-normal text-indigo-300">Common Module</div>
                                 )}

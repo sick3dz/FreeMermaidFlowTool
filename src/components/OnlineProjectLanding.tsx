@@ -254,7 +254,7 @@ export default function OnlineProjectLanding() {
           {/* Zone 3: Version & Direct Project Offline Download */}
           <div className="flex items-center gap-3 shrink-0">
             <span className="text-[11px] font-mono text-slate-400 tabular-nums whitespace-nowrap">
-              Version {AUDIT_APP_VERSION}
+              Version 1.7.9
             </span>
             <button
               type="button"

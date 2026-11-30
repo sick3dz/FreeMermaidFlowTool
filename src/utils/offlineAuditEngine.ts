@@ -746,7 +746,7 @@ if (incomingHasData || !existingCache.hasProjectData) {
     relevanceForCompany:
       'Für Bestandsaufnahmen, Fachbereichs-Übergaben und Migrationsplanung wird ein vollständiges Ressourcen-Inventar benötigt, das ohne Excel-Makros (VBA) und ohne Cloud-Konverter direkt lokal erzeugt wird.',
     technicalExplanation:
-      'src/utils/inventoryExporter.ts indiziert alle geladenen Skripte im Arbeitsspeicher nach Prompts/WAVs, Skillsets/Agents, DNIS/CDNs/Transfers, Variablen (inkl. Lese-/Schreibzählung und aller Werte), externen DB-/Hist-/API-Aufrufen, Subflows, Öffnungszeiten/SondZeit/Feiertagen, DTMF/Timer/Bedingungen, Skript-Katalog, Ordner-Klassifikation (Root-Set), Genesys-Readiness & Holiday-DB sowie Befunden. Der Export erzeugt direkt im RAM makrolose 14-Blatt-OpenXML-Workbooks (.xlsx via JSZip), 6-Modi-UTF-8-BOM-CSV und vollständiges JSON mit automatischer Token-Maskierung.',
+      'src/utils/inventoryExporter.ts indiziert alle geladenen Skripte im Arbeitsspeicher nach Prompts/WAVs, Skillsets/Agents, DNIS/CDNs/Transfers, Variablen (inkl. Lese-/Schreibzählung und aller Werte), externen DB-/Hist-/API-Aufrufen, Subflows, Öffnungszeiten/SondZeit/Feiertagen, DTMF/Timer/Bedingungen, Skript-Katalog, Ordner-Klassifikation (Root-Set), Genesys-Migrationsaufwand & Holiday-DB sowie Befunden. Der Export erzeugt direkt im RAM makrolose 14-Blatt-OpenXML-Workbooks (.xlsx via JSZip), 6-Modi-UTF-8-BOM-CSV und vollständiges JSON mit automatischer Token-Maskierung.',
     excludedRisk:
       'Kein VBA-/Makro-Code im Excel-Export, kein ungeschützter Klartext-Export erkannter API-Tokens oder Secrets, 0 Byte Netzwerkverkehr bei der Datei-Erzeugung.',
     moduleHint: 'src/utils/inventoryExporter.ts · buildWorkspaceInventory() & exportInventoryXlsxBlob()',

@@ -43,6 +43,7 @@ import {
   GenesysReadinessLevel,
   GenesysWorkspaceTranslation,
   ResolvedTargetConfig,
+  formatGenesysEffortLevel,
   translateAvayaWorkspaceToGenesys,
 } from './genesysMigrationAnalyzer';
 import {
@@ -3234,7 +3235,7 @@ export function exportInventoryCsv(
       'DB/APIs',
       'DTMF/Timer',
       'Öffnungszeiten',
-      'Genesys-Readiness',
+      'Genesys-Migrationsaufwand',
       'Archy-YAML',
       'YAML-Status',
       'Warnungen / IR-Befunde',
@@ -3263,7 +3264,7 @@ export function exportInventoryCsv(
           s.apiCount,
           s.dtmfTimerCount,
           s.scheduleSummary,
-          s.genesysReadiness || '',
+          s.genesysReadiness ? formatGenesysEffortLevel(s.genesysReadiness) : '',
           s.genesysArchyFilename || '',
           s.genesysYamlValid === undefined ? '' : s.genesysYamlValid ? 'Valide' : 'Fehlerhaft',
           `${s.genesysWarningCount || 0} / ${s.genesysIrFindingCount || 0}`,
@@ -3329,7 +3330,7 @@ export function exportInventoryCsv(
       'Skript-Nr.',
       'Skript-Name',
       'Quelldatei',
-      'Readiness / Zieltyp',
+      'Migrationsaufwand / Zieltyp',
       'Archy-YAML / Zielname',
       'YAML-Status / Variable',
       'Befunde / Boolean-Var',
@@ -3340,11 +3341,11 @@ export function exportInventoryCsv(
     const rows: Array<Array<string | number>> = [];
     for (const gs of bundle.genesysMigration?.scripts || []) {
       rows.push([
-        'Genesys Skript-Readiness',
+        'Genesys Skript-Migrationsaufwand',
         gs.scriptNumber,
         gs.scriptName,
         gs.fileName,
-        gs.readiness,
+        formatGenesysEffortLevel(gs.readiness),
         gs.archyFilename,
         gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`,
         `${gs.warningCount} Warnungen · ${gs.irFindingCount} IR-Befunde`,
@@ -3549,9 +3550,9 @@ function statusToExcelStyle(status: InventoryStatus): number {
 }
 
 function readinessToExcelStyle(readiness?: string): number {
-  if (readiness === 'HIGH') return S.CAT_HOLIDAY;
-  if (readiness === 'MEDIUM') return S.CAT_SONDZEIT;
-  if (readiness === 'LOW') return S.CAT_247;
+  if (readiness === 'HIGH' || readiness === 'Hoch') return S.CAT_HOLIDAY;
+  if (readiness === 'MEDIUM' || readiness === 'Mittel') return S.CAT_SONDZEIT;
+  if (readiness === 'LOW' || readiness === 'Gering') return S.CAT_247;
   return S.BODY_EVEN;
 }
 
@@ -3735,7 +3736,7 @@ export function buildInventoryXlsxFileMap(
         bundle.scriptCatalog.length,
         bundle.scriptCatalog.reduce((acc, s) => acc + s.ruleCount, 0),
         bundle.scriptCatalog.filter((s) => s.missingTargets.length > 0).length,
-        'Vollständiger Katalog aller geladenen Skripte inkl. Ein-/Ausgängen, Root-Set & Genesys-Readiness',
+        'Vollständiger Katalog aller geladenen Skripte inkl. Ein-/Ausgängen, Root-Set & Genesys-Migrationsaufwand',
       ],
       [
         'Ordner-Klassifikation (Gesamt-Scan)',
@@ -3756,7 +3757,7 @@ export function buildInventoryXlsxFileMap(
         bundle.stats.migrationFindingsCount,
         bundle.stats.migrationBlockerCount,
         bundle.genesysMigration
-          ? `Modus: ${bundle.genesysMigration.modeLabel} · Gesamt-Readiness: ${bundle.genesysMigration.overallReadiness} · Valide YAMLs: ${bundle.genesysMigration.summary.yamlValidScriptCount}/${bundle.genesysMigration.summary.totalScripts}`
+          ? `Modus: ${bundle.genesysMigration.modeLabel} · Gesamt-Migrationsaufwand: ${formatGenesysEffortLevel(bundle.genesysMigration.overallReadiness)} · Valide YAMLs: ${bundle.genesysMigration.summary.yamlValidScriptCount}/${bundle.genesysMigration.summary.totalScripts}`
           : 'Keine Genesys-Migrationsanalyse im Paket enthalten',
       ],
       [
@@ -3831,7 +3832,7 @@ export function buildInventoryXlsxFileMap(
         'DB/APIs',
         'DTMF/Timer',
         'Öffnungszeiten',
-        'Genesys Readiness',
+        'Genesys-Migrationsaufwand',
         'Archy YAML Datei',
         'YAML Status',
         'Befunde (W/IR)',
@@ -3880,7 +3881,12 @@ export function buildInventoryXlsxFileMap(
             { value: sc.apiCount, style: ns, type: 'num' },
             { value: sc.dtmfTimerCount, style: ns, type: 'num' },
             { value: safeExcelCellValue(sc.scheduleSummary), style: bs },
-            { value: safeExcelCellValue(sc.genesysReadiness || '—'), style: readinessToExcelStyle(sc.genesysReadiness) },
+            {
+              value: safeExcelCellValue(
+                sc.genesysReadiness ? formatGenesysEffortLevel(sc.genesysReadiness) : '—'
+              ),
+              style: readinessToExcelStyle(sc.genesysReadiness),
+            },
             { value: safeExcelCellValue(sc.genesysArchyFilename || '—'), style: bs },
             {
               value: sc.genesysYamlValid === undefined ? '—' : sc.genesysYamlValid ? 'Valide' : 'Fehler',
@@ -4220,7 +4226,7 @@ export function buildInventoryXlsxFileMap(
       colWidths.length,
       `Genesys-Migrationsstatus & Holiday-DB Zuordnungen${titleSuffix}`,
       gm
-        ? `Modus: ${gm.modeLabel}  |  Gesamt-Readiness: ${gm.overallReadiness}  |  Skripte: ${gm.summary.totalScripts} (LOW ${gm.summary.lowCount} / MED ${gm.summary.mediumCount} / HIGH ${gm.summary.highCount})  |  Holiday-DB: ${bundle.holidayDbRecords.length}`
+        ? `Modus: ${gm.modeLabel}  |  Gesamt-Migrationsaufwand: ${formatGenesysEffortLevel(gm.overallReadiness)}  |  Skripte: ${gm.summary.totalScripts} (Gering ${gm.summary.lowCount} / Mittel ${gm.summary.mediumCount} / Hoch ${gm.summary.highCount})  |  Holiday-DB: ${bundle.holidayDbRecords.length}`
         : `Holiday-DB Einträge: ${bundle.holidayDbRecords.length}`
     );
     const rows: XlsxRowSpec[] = [...banner.rows];
@@ -4231,7 +4237,7 @@ export function buildInventoryXlsxFileMap(
         'Skript-Nr.',
         'Skript-Name',
         'Quelldatei',
-        'Readiness / Zieltyp',
+        'Migrationsaufwand / Zieltyp',
         'Archy-YAML / Zielname',
         'YAML-Status / Variable',
         'Befunde / Boolean-Var',
@@ -4259,11 +4265,11 @@ export function buildInventoryXlsxFileMap(
         rows.push({
           height: estimateRowHeight([reasons, gs.archyFilename]),
           cells: [
-            { value: 'Genesys Skript-Readiness', style: bs },
+            { value: 'Genesys Skript-Migrationsaufwand', style: bs },
             { value: safeExcelCellValue(gs.scriptNumber), style: isOdd ? S.SCRIPT_ODD : S.SCRIPT_EVEN },
             { value: safeExcelCellValue(gs.scriptName), style: bs },
             { value: safeExcelCellValue(gs.fileName), style: bs },
-            { value: gs.readiness, style: readinessToExcelStyle(gs.readiness) },
+            { value: formatGenesysEffortLevel(gs.readiness), style: readinessToExcelStyle(gs.readiness) },
             { value: safeExcelCellValue(gs.archyFilename), style: bs },
             {
               value: gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`,
@@ -4560,9 +4566,17 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
       return s.slice(0, 32767 - suffix.length) + suffix;
     }
 
+    function invFormatEffortLevel(lvl) {
+      const up = String(lvl || '').toUpperCase();
+      if (up === 'HIGH' || up === 'HOCH') return 'Hoch';
+      if (up === 'MEDIUM' || up === 'MITTEL') return 'Mittel';
+      if (up === 'LOW' || up === 'GERING') return 'Gering';
+      return lvl ? String(lvl) : '';
+    }
+
     function invStatusStyle(st) {
-      if (st === 'missing' || st === 'blocker' || st === 'error' || st === 'HIGH') return OH_S.DAY_CLOSED;
-      if (st === 'deprecated' || st === 'unused' || st === 'warning' || st === 'MEDIUM' || st === 'review') return OH_S.CAT_SONDZEIT;
+      if (st === 'missing' || st === 'blocker' || st === 'error' || st === 'HIGH' || st === 'Hoch') return OH_S.DAY_CLOSED;
+      if (st === 'deprecated' || st === 'unused' || st === 'warning' || st === 'MEDIUM' || st === 'Mittel' || st === 'review') return OH_S.CAT_SONDZEIT;
       if (st === 'deactivated') return OH_S.DAY_UNKNOWN;
       return OH_S.DAY_OPEN;
     }
@@ -4616,7 +4630,7 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
           sc.scriptNumber, sc.scriptName, sc.fileName, sc.cdnAlias || '',
           (sc.entryDnisNumbers || []).join(' '), sc.entryOrganizationName || '',
           (sc.incomingCallers || []).join(' '), (sc.outgoingTargets || []).join(' '),
-          (sc.missingTargets || []).join(' '), sc.scheduleSummary || '', sc.genesysReadiness || ''
+          (sc.missingTargets || []).join(' '), sc.scheduleSummary || '', sc.genesysReadiness || '', invFormatEffortLevel(sc.genesysReadiness)
         ].join(' ').toLowerCase().includes(q);
       });
       const fcRaw = bundle.folderClassification || null;
@@ -4642,7 +4656,7 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         summary: gmRaw.summary,
         scripts: (gmRaw.scripts || []).filter(function(gs) {
           if (!q) return true;
-          return [gs.scriptNumber, gs.scriptName, gs.fileName, gs.archyFilename, gs.readiness, (gs.readinessReasons || []).join(' ')]
+          return [gs.scriptNumber, gs.scriptName, gs.fileName, gs.archyFilename, gs.readiness, invFormatEffortLevel(gs.readiness), (gs.readinessReasons || []).join(' ')]
             .join(' ').toLowerCase().includes(q);
         }),
         findings: (gmRaw.findings || []).filter(function(f) {
@@ -4797,9 +4811,9 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         };
         const fcIndexed = (fc && fc.counts && fc.counts.indexedOnlyCount) ? fc.counts.indexedOnlyCount : 0;
         [
-          ['Skript-Katalog (geladene Module)', scList.length, scList.reduce(function(a, s) { return a + (s.ruleCount || 0); }, 0), scList.filter(function(s) { return (s.missingTargets || []).length > 0; }).length, 'Geladene Skripte inkl. Ein-/Ausgängen, Root-Set & Genesys-Readiness'],
+          ['Skript-Katalog (geladene Module)', scList.length, scList.reduce(function(a, s) { return a + (s.ruleCount || 0); }, 0), scList.filter(function(s) { return (s.missingTargets || []).length > 0; }).length, 'Geladene Skripte inkl. Ein-/Ausgängen, Root-Set & Genesys-Migrationsaufwand'],
           ['Ordner-Klassifikation', (fc && fc.entries ? fc.entries.length : 0), (fc && fc.counts ? fc.counts.loadedCount : 0), fcIndexed, fc ? ('Ordner: ' + (fc.folderName || 'Scan') + (fcIndexed > 0 ? ' · ' + invNotLoadedText(fcIndexed) : ' · Alle Ordnerdateien geladen')) : 'Kein Ordner-Scan enthalten'],
-          ['Genesys-Migration & Befunde', (gm && gm.summary ? gm.summary.totalScripts : 0), (gm && gm.findings ? gm.findings.length : 0), (gm && gm.summary ? gm.summary.blockerCount : 0), gm ? ('Modus: ' + gm.modeLabel + ' · Gesamt: ' + gm.overallReadiness) : 'Keine Genesys-Analyse enthalten'],
+          ['Genesys-Migration & Befunde', (gm && gm.summary ? gm.summary.totalScripts : 0), (gm && gm.findings ? gm.findings.length : 0), (gm && gm.summary ? gm.summary.blockerCount : 0), gm ? ('Modus: ' + gm.modeLabel + ' · Gesamt-Migrationsaufwand: ' + invFormatEffortLevel(gm.overallReadiness)) : 'Keine Genesys-Analyse enthalten'],
           ['Holiday-DB & Feiertage', hls.length, hls.filter(function(h) { return h.status === 'resolved'; }).length, hls.filter(function(h) { return h.status === 'review'; }).length, 'Aufgelöste Data Action / Data Table Lookups & offene Reviews']
         ].forEach(function(r, i) {
           const odd = ((bundle.categorySummaries || []).length + i) % 2 === 1;
@@ -4829,7 +4843,7 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         const rows = b.rows.slice();
         rows.push({
           height: 24,
-          cells: ['Skript-Nr.', 'Skript-Name', 'Quelldatei', 'CDN-Alias', 'Einstiegs-DNIS', 'Organisation', 'Root-Set Status', 'Root-Quelle', 'Regeln', 'Zeilen', 'Sections (alle)', 'Eingehende Aufrufer', 'Ausgehende Ziele', 'Fehlende Ziele', 'Prompts', 'Skillsets', 'Variablen', 'DB/APIs', 'DTMF/Timer', 'Öffnungszeiten', 'Genesys Readiness', 'Archy YAML', 'YAML Status', 'Befunde (W/IR)']
+          cells: ['Skript-Nr.', 'Skript-Name', 'Quelldatei', 'CDN-Alias', 'Einstiegs-DNIS', 'Organisation', 'Root-Set Status', 'Root-Quelle', 'Regeln', 'Zeilen', 'Sections (alle)', 'Eingehende Aufrufer', 'Ausgehende Ziele', 'Fehlende Ziele', 'Prompts', 'Skillsets', 'Variablen', 'DB/APIs', 'DTMF/Timer', 'Öffnungszeiten', 'Genesys-Migrationsaufwand', 'Archy YAML', 'YAML Status', 'Befunde (W/IR)']
             .map(function(h) { return { value: h, style: OH_S.TABLE_HEADER }; })
         });
         if (!list.length) {
@@ -4862,7 +4876,7 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
                 { value: Number(sc.apiCount || 0), style: ns, type: 'num' },
                 { value: Number(sc.dtmfTimerCount || 0), style: ns, type: 'num' },
                 { value: invSafeCell(sc.scheduleSummary || '—'), style: bs },
-                { value: invSafeCell(sc.genesysReadiness || '—'), style: invStatusStyle(sc.genesysReadiness) },
+                { value: invSafeCell(sc.genesysReadiness ? invFormatEffortLevel(sc.genesysReadiness) : '—'), style: invStatusStyle(sc.genesysReadiness) },
                 { value: invSafeCell(sc.genesysArchyFilename || '—'), style: bs },
                 { value: sc.genesysYamlValid === undefined ? '—' : sc.genesysYamlValid ? 'Valide' : 'Fehler', style: sc.genesysYamlValid === false ? OH_S.DAY_CLOSED : OH_S.DAY_OPEN },
                 { value: (sc.genesysWarningCount || 0) + ' / ' + (sc.genesysIrFindingCount || 0), style: bs }
@@ -5041,11 +5055,11 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         const gScripts = (gm && gm.scripts) || [];
         const hls = bundle.holidayDbRecords || [];
         const w = [22, 16, 24, 24, 22, 28, 24, 26, 22, 10, 48];
-        const b = ohMakeBanner(w.length, 'Genesys-Migrationsstatus & Holiday-DB' + titleSuffix, gm ? ('Modus: ' + gm.modeLabel + ' · Readiness: ' + gm.overallReadiness + ' · Holiday-DB: ' + hls.length) : ('Holiday-DB: ' + hls.length));
+        const b = ohMakeBanner(w.length, 'Genesys-Migrationsstatus & Holiday-DB' + titleSuffix, gm ? ('Modus: ' + gm.modeLabel + ' · Gesamt-Migrationsaufwand: ' + invFormatEffortLevel(gm.overallReadiness) + ' · Holiday-DB: ' + hls.length) : ('Holiday-DB: ' + hls.length));
         const rows = b.rows.slice();
         rows.push({
           height: 24,
-          cells: ['Bereich', 'Skript-Nr.', 'Skript-Name', 'Quelldatei', 'Readiness / Zieltyp', 'Archy-YAML / Zielname', 'YAML-Status / Variable', 'Befunde / Boolean-Var', 'Aktionen / Section', 'Zeile', 'Gründe / Ausdruck / Ersetzter Subflow']
+          cells: ['Bereich', 'Skript-Nr.', 'Skript-Name', 'Quelldatei', 'Migrationsaufwand / Zieltyp', 'Archy-YAML / Zielname', 'YAML-Status / Variable', 'Befunde / Boolean-Var', 'Aktionen / Section', 'Zeile', 'Gründe / Ausdruck / Ersetzter Subflow']
             .map(function(h) { return { value: h, style: OH_S.TABLE_HEADER }; })
         });
         if (!gScripts.length && !hls.length) {
@@ -5058,11 +5072,11 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
             rows.push({
               height: 23,
               cells: [
-                { value: 'Genesys Skript-Readiness', style: bs },
+                { value: 'Genesys Skript-Migrationsaufwand', style: bs },
                 { value: invSafeCell(gs.scriptNumber), style: odd ? OH_S.SCRIPT_ODD : OH_S.SCRIPT_EVEN },
                 { value: invSafeCell(gs.scriptName), style: bs },
                 { value: invSafeCell(gs.fileName), style: bs },
-                { value: gs.readiness, style: invStatusStyle(gs.readiness) },
+                { value: invFormatEffortLevel(gs.readiness), style: invStatusStyle(gs.readiness) },
                 { value: invSafeCell(gs.archyFilename), style: bs },
                 { value: gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler'), style: gs.yamlValid ? OH_S.DAY_OPEN : OH_S.DAY_CLOSED },
                 { value: (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR-Befunde', style: bs },
@@ -5264,14 +5278,14 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
           ].map(csvCell).join(';'));
         });
       } else if (mode === 'scripts') {
-        lines.push(['Skript-Nr.', 'Skript-Name', 'Quelldatei', 'CDN-Alias', 'Einstiegs-DNIS', 'Organisation', 'Root-Set', 'Regeln', 'Zeilen', 'Sections', 'Eingehende Aufrufer', 'Ausgehende Ziele', 'Fehlende Ziele', 'Öffnungszeiten', 'Genesys-Readiness', 'Archy-YAML', 'YAML-Status'].map(csvCell).join(';'));
+        lines.push(['Skript-Nr.', 'Skript-Name', 'Quelldatei', 'CDN-Alias', 'Einstiegs-DNIS', 'Organisation', 'Root-Set', 'Regeln', 'Zeilen', 'Sections', 'Eingehende Aufrufer', 'Ausgehende Ziele', 'Fehlende Ziele', 'Öffnungszeiten', 'Genesys-Migrationsaufwand', 'Archy-YAML', 'YAML-Status'].map(csvCell).join(';'));
         (bundle.scriptCatalog || []).forEach(function(s) {
           lines.push([
             s.scriptNumber, s.scriptName, s.fileName, s.cdnAlias || '', (s.entryDnisNumbers || []).join(', '),
             s.entryOrganizationName || '', s.isMaster ? 'Master (Root-Set)' : s.isInActiveRootSet ? 'Aktives Root-Set' : 'Verbunden',
             s.ruleCount, s.lineCount, (s.sections || []).join(', '),
             (s.incomingCallers || []).join(', '), (s.outgoingTargets || []).join(', '), (s.missingTargets || []).join(', '),
-            s.scheduleSummary || '', s.genesysReadiness || '', s.genesysArchyFilename || '',
+            s.scheduleSummary || '', s.genesysReadiness ? invFormatEffortLevel(s.genesysReadiness) : '', s.genesysArchyFilename || '',
             s.genesysYamlValid === undefined ? '' : s.genesysYamlValid ? 'Valide' : 'Fehlerhaft'
           ].map(csvCell).join(';'));
         });
@@ -5288,9 +5302,9 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
           ].map(csvCell).join(';'));
         });
       } else if (mode === 'genesys') {
-        lines.push(['Bereich', 'Skript-Nr.', 'Skript-Name', 'Quelldatei', 'Readiness / Zieltyp', 'Archy-YAML / Zielname', 'YAML-Status / Variable', 'Befunde / Boolean-Var', 'Aktionen / Section', 'Zeile', 'Gründe / Ausdruck'].map(csvCell).join(';'));
+        lines.push(['Bereich', 'Skript-Nr.', 'Skript-Name', 'Quelldatei', 'Migrationsaufwand / Zieltyp', 'Archy-YAML / Zielname', 'YAML-Status / Variable', 'Befunde / Boolean-Var', 'Aktionen / Section', 'Zeile', 'Gründe / Ausdruck'].map(csvCell).join(';'));
         ((bundle.genesysMigration && bundle.genesysMigration.scripts) || []).forEach(function(gs) {
-          lines.push(['Genesys Skript-Readiness', gs.scriptNumber, gs.scriptName, gs.fileName, gs.readiness, gs.archyFilename, gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' Fehler'), (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR', (gs.actionCount || 0) + ' Aktionen', '', (gs.readinessReasons || []).join(' | ')].map(csvCell).join(';'));
+          lines.push(['Genesys Skript-Migrationsaufwand', gs.scriptNumber, gs.scriptName, gs.fileName, invFormatEffortLevel(gs.readiness), gs.archyFilename, gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' Fehler'), (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR', (gs.actionCount || 0) + ' Aktionen', '', (gs.readinessReasons || []).join(' | ')].map(csvCell).join(';'));
         });
         (bundle.holidayDbRecords || []).forEach(function(hl) {
           lines.push(['Holiday-DB', hl.scriptNumber, hl.scriptName, hl.fileName, (hl.lookupTargetLabel || hl.lookupTarget) + ' (' + (hl.statusLabel || hl.status) + ')', hl.targetName, hl.variableName, hl.booleanVarName, hl.section, hl.lineNumber, hl.originalExpression].map(csvCell).join(';'));
@@ -5369,19 +5383,19 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         '',
         '- **Profil:** ' + (profileData.modeLabel || profileData.profileKey || ''),
         '- **Erzeugt am:** ' + (profileData.generatedAt || ''),
-        '- **Gesamt-Komplexität (Readiness):** ' + (profileData.overallReadiness || 'LOW'),
+        '- **Gesamt-Migrationsaufwand:** ' + invFormatEffortLevel(profileData.overallReadiness || 'LOW'),
         '- **Skripte gesamt:** ' + (sum.totalScripts || profileData.scripts.length) +
-          ' (LOW: ' + (sum.lowCount || 0) + ' · MEDIUM: ' + (sum.mediumCount || 0) + ' · HIGH: ' + (sum.highCount || 0) + ')',
+          ' (Gering: ' + (sum.lowCount || 0) + ' · Mittel: ' + (sum.mediumCount || 0) + ' · Hoch: ' + (sum.highCount || 0) + ')',
         '- **Common Module Kandidaten (>= 3 Aufrufe):** ' + (sum.commonModuleCount || 0),
         '- **Archy-YAML-Validierung:** ' + (sum.yamlValidScriptCount || 0) + '/' + (sum.totalScripts || profileData.scripts.length) +
           ' valide (' + (sum.yamlErrorCount || 0) + ' Schema-Fehler)',
         '',
-        '| Avaya Datei | Archy YAML | Migrations-Graph (IR) | Readiness | YAML-Status | Gründe |',
+        '| Avaya Datei | Archy YAML | Migrations-Graph (IR) | Migrationsaufwand | YAML-Status | Gründe |',
         '| --- | --- | --- | --- | --- | --- |'
       ];
       profileData.scripts.forEach(function(s) {
         const ySt = s.yamlValid ? 'Valide' : ((s.yamlErrorCount || 0) + ' Fehler');
-        readme.push('| \`' + (s.fileName || '') + '\` | \`archy-flows/' + (s.archyFilename || '') + '\` | \`migration-graphs/' + (s.cleanName || '') + '.graph.json\` | **' + (s.readiness || 'LOW') + '** | ' + ySt + ' | ' + ((s.readinessReasons || []).join('; ')) + ' |');
+        readme.push('| \`' + (s.fileName || '') + '\` | \`archy-flows/' + (s.archyFilename || '') + '\` | \`migration-graphs/' + (s.cleanName || '') + '.graph.json\` | **' + invFormatEffortLevel(s.readiness || 'LOW') + '** | ' + ySt + ' | ' + ((s.readinessReasons || []).join('; ')) + ' |');
       });
       files['README.md'] = readme.join('\\n');
       if (profileData.masterGenesysMermaid) {

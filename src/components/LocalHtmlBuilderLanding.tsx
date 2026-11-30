@@ -479,7 +479,7 @@ SCHED_1040_1 -->|Innerhalb Öffnungszeit| QUEUE_S_Service`,
       versionTag: 'OpenXML ohne Makros · Secret-Redaction',
       pipelineLine: 'Multi-Skript-Scanner → 9 Asset-Domänen + Skript/Ordner/Genesys → .xlsx (14 Blätter), .csv & .json',
       description:
-        'Inventarisiert sämtliche Prompts/WAVs, Skillsets/Agents, DNIS/CDNs, Variablen, DTMF/Timer/Bedingungen, DB-/API-Aufrufe, Skript-Katalog, Ordner-Klassifikation, Genesys-Readiness und Holiday-DB ungekürzt im RAM — im Studio und direkt in Callflow.html.',
+        'Inventarisiert sämtliche Prompts/WAVs, Skillsets/Agents, DNIS/CDNs, Variablen, DTMF/Timer/Bedingungen, DB-/API-Aufrufe, Skript-Katalog, Ordner-Klassifikation, Genesys-Migrationsaufwand und Holiday-DB ungekürzt im RAM — im Studio und direkt in Callflow.html.',
       capabilities: [
         'Erzeugt makrolose 14-Blatt-OpenXML-Dateien (.xlsx), 6-Modi-UTF-8-BOM-CSV und komplettes JSON auch direkt offline in Callflow.html',
         'Weist unbenutzte Variablen, fehlende Subflows, Ordner-Klassifikation (Root-Set) sowie Genesys-/FlowIR-/YAML-Befunde vollständig ohne Abschneiden aus',

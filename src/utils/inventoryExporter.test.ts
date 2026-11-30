@@ -363,7 +363,7 @@ SECTION Shared_Flow
     expect(csvFolder).toContain('Standalone_Entry.s');
 
     const csvGenesys = exportInventoryCsv(bundle, { mode: 'genesys' });
-    expect(csvGenesys).toContain('Bereich;Skript-Nr.;Skript-Name;Quelldatei;Readiness / Zieltyp');
+    expect(csvGenesys).toContain('Bereich;Skript-Nr.;Skript-Name;Quelldatei;Migrationsaufwand / Zieltyp');
     expect(csvGenesys).toContain('Holiday-DB');
 
     const csvFindings = exportInventoryCsv(bundle, { mode: 'findings' });
