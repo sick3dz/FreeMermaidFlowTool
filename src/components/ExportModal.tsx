@@ -550,7 +550,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     onClick={async () => {
                       await onExportInventoryXlsx();
                       setExportStatus(
-                        'Inventar-Excel (Callflow-Inventar.xlsx · 9 Blätter) heruntergeladen.'
+                        'Inventar-Excel (Callflow-Inventar.xlsx · 14 Blätter, ungekürzt) heruntergeladen.'
                       );
                       setTimeout(() => setExportStatus(null), 3400);
                     }}
@@ -559,10 +559,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <Layers className="w-4 h-4 text-indigo-400 shrink-0" />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-indigo-100 truncate">
-                        Asset-Inventar (Excel .xlsx)
+                        Asset-Inventar (Excel · 14 Blätter)
                       </div>
                       <div className="text-[11px] text-indigo-300/80 truncate">
-                        Prompts · WAVs · Skillsets · DNIS · Vars · DB/APIs
+                        Assets · Skripte · Ordner · DTMF/Timer · Genesys · Holiday-DB
                       </div>
                     </div>
                   </button>

@@ -4023,13 +4023,43 @@ function pushChunkedAnalysisScripts(
   let invBase: Record<string, unknown> | null = null;
   let strippedInvItems: unknown[] = [];
   let invOccurrences: unknown[] = [];
+  let invScriptCatalog: unknown[] = [];
+  let invFolderEntries: unknown[] = [];
+  let invGenesysScripts: unknown[] = [];
+  let invGenesysFindings: unknown[] = [];
+  let invHolidayRecords: unknown[] = [];
+  let invScheduleRows: unknown[] = [];
 
   if (analysis.inventoryBundle) {
-    const { items, occurrences, ...invRest } = analysis.inventoryBundle as WorkspaceInventoryBundle & {
+    const rawBundle = analysis.inventoryBundle as WorkspaceInventoryBundle & {
       items?: Array<Record<string, unknown>>;
       occurrences?: unknown[];
     };
-    invBase = { ...invRest, items: [], occurrences: [] };
+    const {
+      items,
+      occurrences,
+      scriptCatalog,
+      folderClassification,
+      genesysMigration,
+      holidayDbRecords,
+      scheduleOverviewRows,
+      ...invRest
+    } = rawBundle;
+
+    invBase = {
+      ...invRest,
+      items: [],
+      occurrences: [],
+      scriptCatalog: [],
+      folderClassification: folderClassification
+        ? { ...folderClassification, entries: [] }
+        : null,
+      genesysMigration: genesysMigration
+        ? { ...genesysMigration, scripts: [], findings: [] }
+        : null,
+      holidayDbRecords: [],
+      scheduleOverviewRows: [],
+    };
     // Strip duplicated per-item occurrences array; Callflow.html reads top-level bundle.occurrences
     strippedInvItems = Array.isArray(items)
       ? items.map((item) => {
@@ -4039,6 +4069,18 @@ function pushChunkedAnalysisScripts(
         })
       : [];
     invOccurrences = Array.isArray(occurrences) ? occurrences : [];
+    invScriptCatalog = Array.isArray(scriptCatalog) ? scriptCatalog : [];
+    invFolderEntries = Array.isArray(folderClassification?.entries)
+      ? folderClassification.entries
+      : [];
+    invGenesysScripts = Array.isArray(genesysMigration?.scripts)
+      ? genesysMigration.scripts
+      : [];
+    invGenesysFindings = Array.isArray(genesysMigration?.findings)
+      ? genesysMigration.findings
+      : [];
+    invHolidayRecords = Array.isArray(holidayDbRecords) ? holidayDbRecords : [];
+    invScheduleRows = Array.isArray(scheduleOverviewRows) ? scheduleOverviewRows : [];
   }
 
   const basePayload = {
@@ -4113,7 +4155,7 @@ function pushChunkedAnalysisScripts(
     '__CF_PUSH_INV__("items",',
     strippedInvItems,
     pctStart + 6,
-    pctStart + 8,
+    pctStart + 7,
     'Lade Asset-Inventar (Elemente)…',
     'Elemente'
   );
@@ -4121,10 +4163,64 @@ function pushChunkedAnalysisScripts(
     parts,
     '__CF_PUSH_INV__("occurrences",',
     invOccurrences,
+    pctStart + 7,
     pctStart + 8,
-    pctEnd,
     'Lade Asset-Inventar (Fundstellen)…',
     'Fundstellen'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV__("scriptCatalog",',
+    invScriptCatalog,
+    pctStart + 8,
+    pctStart + 8,
+    'Lade Skript-Katalog…',
+    'Skripte'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV_NESTED__("folderClassification","entries",',
+    invFolderEntries,
+    pctStart + 8,
+    pctStart + 9,
+    'Lade Ordner-Klassifikation…',
+    'Dateien'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV_NESTED__("genesysMigration","scripts",',
+    invGenesysScripts,
+    pctStart + 9,
+    pctStart + 9,
+    'Lade Genesys-Readiness…',
+    'Skripte'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV_NESTED__("genesysMigration","findings",',
+    invGenesysFindings,
+    pctStart + 9,
+    pctEnd,
+    'Lade Migrations-Befunde…',
+    'Befunde'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV__("holidayDbRecords",',
+    invHolidayRecords,
+    pctEnd,
+    pctEnd,
+    'Lade Holiday-DB…',
+    'Feiertage'
+  );
+  pushChunkedScriptArray(
+    parts,
+    '__CF_PUSH_INV__("scheduleOverviewRows",',
+    invScheduleRows,
+    pctEnd,
+    pctEnd,
+    'Lade Zeitplan-Übersicht…',
+    'Zeitpläne'
   );
 }
 
@@ -4390,6 +4486,14 @@ export function generateInteractiveCallflowHtmlParts(
         if (!an || !an.inventoryBundle || !Array.isArray(arr)) return;
         if (!Array.isArray(an.inventoryBundle[field])) an.inventoryBundle[field] = [];
         var target = an.inventoryBundle[field];
+        for (var i = 0; i < arr.length; i++) target.push(arr[i]);
+      };
+      window.__CF_PUSH_INV_NESTED__ = function (parentField, childField, arr) {
+        var an = window.__CF_PAYLOAD__.analysis;
+        if (!an || !an.inventoryBundle || !an.inventoryBundle[parentField] || !Array.isArray(arr)) return;
+        var parentObj = an.inventoryBundle[parentField];
+        if (!Array.isArray(parentObj[childField])) parentObj[childField] = [];
+        var target = parentObj[childField];
         for (var i = 0; i < arr.length; i++) target.push(arr[i]);
       };
       window.__CF_PUSH_SEARCH__ = function (arr) {
@@ -6761,24 +6865,27 @@ export function generateInteractiveCallflowHtmlParts(
     </div>
   </div>
 
-  <!-- Asset-Inventar Modal (8 Domänen + Excel 9-Blatt, CSV, JSON) -->
+  <!-- Asset-Inventar Modal (9 Domänen + Skript-Katalog + Ordner-Klassifikation + Genesys & Holiday-DB + 14-Blatt Excel, CSV, JSON) -->
   <div id="inventory-modal-overlay" class="modal-backdrop">
-    <div class="modal-shell" style="max-width:1240px;">
+    <div class="modal-shell" style="max-width:1320px;">
       <div class="modal-header">
         <div>
           <h2 style="margin:0;font-size:15px;color:var(--text-main);">Asset-Inventar &amp; Migrations-Katalog</h2>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;font-variant-numeric:tabular-nums;" id="inv-modal-subtitle">Alle Prompts, Skillsets, Rufnummern, Variablen, DB/APIs, Subflows, Zeitpläne &amp; Auffälligkeiten</div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;font-variant-numeric:tabular-nums;" id="inv-modal-subtitle">Alle Prompts, Skillsets, Rufnummern, Variablen, DTMF/Timer/Bedingungen, Skript-Katalog, Ordner-Klassifikation, Genesys &amp; Holiday-DB</div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;">
           <div class="seg-group" id="modal-inv-view-group">
-            <button type="button" class="seg-btn active" data-iview="summary">Zusammenfassung</button>
-            <button type="button" class="seg-btn" data-iview="occurrences">Einzelfunde</button>
+            <button type="button" class="seg-btn active" data-iview="summary">Assets</button>
+            <button type="button" class="seg-btn" data-iview="occurrences">Fundstellen</button>
+            <button type="button" class="seg-btn" data-iview="scripts">Skripte &amp; Ordner</button>
+            <button type="button" class="seg-btn" data-iview="genesys">Genesys &amp; Holiday-DB</button>
+            <button type="button" class="seg-btn" data-iview="issues">Auffälligkeiten</button>
           </div>
           <button type="button" id="btn-close-inventory-modal" style="background:transparent;border:none;color:var(--text-muted);cursor:pointer;font-size:16px;padding:4px 8px;" title="Schließen (Esc)">✕</button>
         </div>
       </div>
       <div style="padding:10px 18px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--bg-input);flex-shrink:0;">
-        <input type="text" id="modal-inv-search" placeholder="Prompt, WAV, Skillset, DNIS, Variable, HDX/API, Skript suchen..." style="flex:1;min-width:200px;background:var(--bg-card);border:1px solid var(--border);color:var(--text-main);padding:6px 10px;border-radius:6px;font-size:11.5px;font-family:inherit;outline:none;" />
+        <input type="text" id="modal-inv-search" placeholder="Suche über Assets, Bedingungen, Werte, DTMF, Skripte, Ordnerdateien, Genesys & Holiday-DB..." style="flex:1;min-width:200px;background:var(--bg-card);border:1px solid var(--border);color:var(--text-main);padding:6px 10px;border-radius:6px;font-size:11.5px;font-family:inherit;outline:none;" />
         <div class="seg-group" id="modal-inv-status-group">
           <button type="button" class="seg-btn active" data-istatus="all">Alle</button>
           <button type="button" class="seg-btn" data-istatus="issues">Nur Auffälligkeiten</button>
@@ -6788,9 +6895,17 @@ export function generateInteractiveCallflowHtmlParts(
           <span>Nur gefilterte exportieren</span>
         </label>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+          <select id="sel-inv-csv-mode" style="padding:5px 8px;background:var(--bg-card);color:var(--text-main);border:1px solid var(--border-strong);border-radius:6px;font-size:11px;cursor:pointer;" title="CSV Export-Bereich wählen">
+            <option value="summary">CSV: Assets</option>
+            <option value="occurrences">CSV: Fundstellen</option>
+            <option value="scripts">CSV: Skript-Katalog</option>
+            <option value="folder">CSV: Ordner</option>
+            <option value="genesys">CSV: Genesys &amp; Holiday-DB</option>
+            <option value="findings">CSV: Befunde</option>
+          </select>
           <button type="button" id="btn-inv-csv" style="padding:6px 10px;background:var(--bg-card);color:var(--text-main);border:1px solid var(--border-strong);border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">CSV</button>
           <button type="button" id="btn-inv-json" style="padding:6px 10px;background:var(--bg-card);color:var(--text-main);border:1px solid var(--border-strong);border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">JSON</button>
-          <button type="button" id="btn-inv-xlsx" style="padding:6px 12px;background:#059669;color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;" title="Formatiertes 9-Blatt Excel-Workbook (.xlsx) herunterladen">Excel (.xlsx)</button>
+          <button type="button" id="btn-inv-xlsx" style="padding:6px 12px;background:#059669;color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;" title="Vollständiges 14-Blatt Excel-Workbook (.xlsx) herunterladen">Excel (.xlsx · 14 Blätter)</button>
         </div>
       </div>
       <div id="modal-inv-cats" style="padding:8px 18px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg-header);flex-shrink:0;"></div>
@@ -10047,7 +10162,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         const hasInvBundle = Boolean(an && an.inventoryBundle);
         ctrl.innerHTML =
           (hasInvBundle
-            ? '<button type="button" id="btn-an-open-full-inventory" style="width:100%;justify-content:center;margin-bottom:8px;background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-text);font-weight:700;">Asset-Inventar &amp; Excel-Export öffnen (' + ((an.inventoryBundle.summary && an.inventoryBundle.summary.totalItems) || 0) + ' Assets)</button>'
+            ? '<button type="button" id="btn-an-open-full-inventory" style="width:100%;justify-content:center;margin-bottom:8px;background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-text);font-weight:700;">Asset-Inventar &amp; Excel-Export öffnen (' + (((an.inventoryBundle.stats && an.inventoryBundle.stats.totalItems) || (an.inventoryBundle.summary && an.inventoryBundle.summary.totalItems)) || 0) + ' Assets)</button>'
             : '') +
           '<input type="text" id="an-inv-search" placeholder="Skillset, Ansage, Variable oder Skript suchen..." value="' + esc(anInvSearch) + '" style="width:100%;margin-bottom:7px;" />' +
           (reg
@@ -11573,7 +11688,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     }
 
     // =========================================================================
-    // ASSET-INVENTAR MODAL (8 DOMÄNEN + EXCEL 9-BLATT, CSV, JSON)
+    // ASSET-INVENTAR MODAL (9 DOMÄNEN + SKRIPTE/ORDNER + GENESYS/HOLIDAY-DB + 14-BLATT EXCEL)
     // =========================================================================
     const btnOpenInventory = document.getElementById('btn-open-inventory');
     const btnOpenInventoryCount = document.getElementById('btn-open-inventory-count');
@@ -11584,6 +11699,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     const modalInvCats = document.getElementById('modal-inv-cats');
     const modalInvBody = document.getElementById('modal-inv-body');
     const chkInvExportFiltered = document.getElementById('chk-inv-export-filtered');
+    const selInvCsvMode = document.getElementById('sel-inv-csv-mode');
     const btnInvCsv = document.getElementById('btn-inv-csv');
     const btnInvJson = document.getElementById('btn-inv-json');
     const btnInvXlsx = document.getElementById('btn-inv-xlsx');
@@ -11594,24 +11710,44 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     let invModalSearchQuery = '';
     let invModalExportFiltered = false;
     let invModalExpandedId = '';
+    let invModalShowAllOccsForId = '';
+    let invModalShowAllOccsTable = false;
 
     function getInventoryBundle() {
       return (PAYLOAD.analysis && PAYLOAD.analysis.inventoryBundle) || null;
     }
 
+    function getInvStats(b) {
+      if (!b) return {};
+      return b.stats || b.summary || {};
+    }
+
     if (btnOpenInventory && getInventoryBundle()) {
       const ib = getInventoryBundle();
+      const st = getInvStats(ib);
       btnOpenInventory.style.display = 'inline-flex';
-      if (btnOpenInventoryCount && ib.summary) {
-        btnOpenInventoryCount.textContent = '(' + (ib.summary.totalItems || 0) + ')';
+      if (btnOpenInventoryCount) {
+        btnOpenInventoryCount.textContent = '(' + (st.totalItems || (ib.items ? ib.items.length : 0)) + ')';
       }
     }
 
     function invStatusBadgeClass(st) {
-      if (st === 'missing') return 'inv-status-missing';
-      if (st === 'deprecated' || st === 'unused') return 'inv-status-warn';
-      if (st === 'deactivated') return 'inv-status-muted';
+      if (st === 'missing' || st === 'blocker' || st === 'error' || st === 'HIGH') return 'inv-status-missing';
+      if (st === 'deprecated' || st === 'unused' || st === 'warning' || st === 'MEDIUM' || st === 'review') return 'inv-status-warn';
+      if (st === 'deactivated' || st === 'unreferenced_or_orphan_candidate') return 'inv-status-muted';
       return 'inv-status-active';
+    }
+
+    function bindInvJumpButtons(rootEl) {
+      rootEl.querySelectorAll('.btn-inv-jump').forEach(jb => {
+        jb.addEventListener('click', e => {
+          e.stopPropagation();
+          const sc = jb.getAttribute('data-jscript');
+          const nm = jb.getAttribute('data-jname');
+          closeInventoryModal();
+          if (sc) jumpToScriptOrNode(sc, nm || sc);
+        });
+      });
     }
 
     function renderInventoryModal() {
@@ -11622,14 +11758,29 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         status: invModalStatus,
         searchQuery: invModalSearchQuery,
       });
-      const sum = fullBundle.summary || {};
-      const fSum = (filtered && filtered.summary) || {};
+      const st = getInvStats(fullBundle);
+      const fSt = getInvStats(filtered);
+      const scriptCount = fullBundle.scriptCount || st.scriptCatalogCount || (fullBundle.scriptCatalog ? fullBundle.scriptCatalog.length : 0);
+      const combinedIssues = (st.issuesCount || 0) + (st.migrationFindingsCount || 0);
       if (invModalSubtitle) {
-        invModalSubtitle.textContent =
-          (fSum.totalItems || 0) + ' / ' + (sum.totalItems || 0) + ' Assets · '
-          + (fSum.totalOccurrences || 0) + ' Fundstellen · '
-          + (sum.totalScripts || 0) + ' Skripte · '
-          + (sum.issueItemCount || 0) + ' Auffälligkeiten';
+        const parts = [
+          (fSt.totalItems || 0) + ' / ' + (st.totalItems || 0) + ' Assets',
+          (fSt.totalOccurrences || 0) + ' Fundstellen',
+          scriptCount + ' Skripte',
+        ];
+        if (st.folderTotalFiles) {
+          parts.push(
+            st.folderTotalFiles + ' Ordnerdateien (' + (st.folderLoadedCount || 0) + ' geladen'
+            + (st.folderIndexedOnlyCount > 0 ? ' / ' + st.folderIndexedOnlyCount + ' nicht geladen, aber klassifiziert' : '')
+            + ')'
+          );
+        }
+        parts.push(combinedIssues + ' Befunde & Auffälligkeiten');
+        if (fullBundle.genesysMigration && fullBundle.genesysMigration.overallReadiness) {
+          parts.push('Genesys ' + fullBundle.genesysMigration.overallReadiness);
+        }
+        parts.push('Schema v' + (fullBundle.schemaVersion || '1.8.0'));
+        invModalSubtitle.textContent = parts.join(' · ');
       }
 
       document.querySelectorAll('#modal-inv-view-group .seg-btn').forEach(b => {
@@ -11640,28 +11791,33 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       });
 
       if (modalInvCats) {
-        const catMap = {};
-        (fullBundle.categorySummaries || []).forEach(cs => { catMap[cs.category] = cs; });
-        const allChips = [{ id: 'all', label: 'Alle', count: sum.totalItems || 0 }];
-        INV_CAT_ORDER.forEach(c => {
-          const cs = catMap[c];
-          allChips.push({
-            id: c,
-            label: INV_CAT_LABELS[c] || c,
-            count: cs ? cs.itemCount : 0,
+        if (invModalView === 'summary' || invModalView === 'occurrences') {
+          modalInvCats.style.display = 'flex';
+          const catMap = {};
+          (fullBundle.categorySummaries || []).forEach(cs => { catMap[cs.category] = cs; });
+          const allChips = [{ id: 'all', label: 'Alle', count: st.totalItems || 0 }];
+          INV_CAT_ORDER.forEach(c => {
+            const cs = catMap[c];
+            allChips.push({
+              id: c,
+              label: INV_CAT_LABELS[c] || c,
+              count: cs ? cs.itemCount : 0,
+            });
           });
-        });
-        modalInvCats.innerHTML = allChips.map(ch =>
-          '<button type="button" class="chip' + (invModalCategory === ch.id ? ' active' : '') + '" data-icat="' + esc(ch.id) + '">'
-          + esc(ch.label) + ' <span style="font-family:ui-monospace,monospace;opacity:0.8;">' + ch.count + '</span></button>'
-        ).join('');
-        modalInvCats.querySelectorAll('.chip').forEach(ch => {
-          ch.addEventListener('click', () => {
-            invModalCategory = ch.getAttribute('data-icat') || 'all';
-            invModalExpandedId = '';
-            renderInventoryModal();
+          modalInvCats.innerHTML = allChips.map(ch =>
+            '<button type="button" class="chip' + (invModalCategory === ch.id ? ' active' : '') + '" data-icat="' + esc(ch.id) + '">'
+            + esc(ch.label) + ' <span style="font-family:ui-monospace,monospace;opacity:0.8;">' + ch.count + '</span></button>'
+          ).join('');
+          modalInvCats.querySelectorAll('.chip').forEach(ch => {
+            ch.addEventListener('click', () => {
+              invModalCategory = ch.getAttribute('data-icat') || 'all';
+              invModalExpandedId = '';
+              renderInventoryModal();
+            });
           });
-        });
+        } else {
+          modalInvCats.style.display = 'none';
+        }
       }
 
       if (!filtered) {
@@ -11680,48 +11836,77 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           if (!occByItem.has(o.itemId)) occByItem.set(o.itemId, []);
           occByItem.get(o.itemId).push(o);
         });
-        const shown = items.slice(0, 400);
+        const shown = items.slice(0, 500);
         let rowsHtml = '';
         shown.forEach(item => {
           const isExp = invModalExpandedId === item.id;
           const itemOccs = occByItem.get(item.id) || [];
+          const showAllForItem = invModalShowAllOccsForId === item.id;
+          const occSlice = showAllForItem ? itemOccs : itemOccs.slice(0, 30);
           rowsHtml +=
             '<tr class="inv-row-main" data-itemid="' + esc(item.id) + '" style="cursor:pointer;">'
               + '<td style="white-space:nowrap;font-weight:600;color:var(--text-muted);">' + (isExp ? '▾ ' : '▸ ') + esc(item.categoryLabel) + '</td>'
               + '<td style="white-space:nowrap;">' + esc(item.subTypeLabel) + '</td>'
-              + '<td style="font-family:ui-monospace,monospace;font-weight:600;">' + esc(item.name) + '</td>'
+              + '<td style="font-family:ui-monospace,monospace;font-weight:600;word-break:break-word;">' + esc(item.name) + '</td>'
               + '<td><span class="inv-status-pill ' + invStatusBadgeClass(item.status) + '">' + esc(item.statusLabel) + '</span></td>'
               + '<td style="font-family:ui-monospace,monospace;text-align:right;font-variant-numeric:tabular-nums;">' + (item.occurrenceCount || 0) + '</td>'
               + '<td style="font-family:ui-monospace,monospace;text-align:right;font-variant-numeric:tabular-nums;">' + (item.scriptCount || 0) + '</td>'
-              + '<td style="max-width:260px;color:var(--text-muted);">' + esc(item.scriptsSummary || '—') + '</td>'
-              + '<td style="max-width:280px;color:var(--text-muted);">' + esc(item.details || '—') + '</td>'
+              + '<td style="max-width:300px;color:var(--text-main);word-break:break-word;">' + esc(item.scriptsSummary || '—') + '</td>'
+              + '<td style="max-width:320px;color:var(--text-muted);word-break:break-word;">'
+                + esc(item.details || '—')
+                + (item.genesysTargetHint ? '<div style="font-size:10.5px;color:#818cf8;margin-top:2px;">Genesys: ' + esc(item.genesysTargetHint) + '</div>' : '')
+              + '</td>'
             + '</tr>';
           if (isExp) {
+            const metaParts = [];
+            if (item.scriptNumbers && item.scriptNumbers.length) {
+              metaParts.push('<div><strong>Alle Skripte (' + item.scriptNumbers.length + '):</strong> '
+                + item.scriptNumbers.map(sn => '<button type="button" class="btn-inv-jump" data-jscript="' + esc(sn) + '" data-jname="' + esc(item.name) + '" style="margin:2px 4px 2px 0;padding:1px 6px;font-size:10.5px;font-family:ui-monospace,monospace;">' + esc(sn) + '</button>').join('')
+                + '</div>');
+            }
+            if (item.sourceFiles && item.sourceFiles.length) metaParts.push('<div><strong>Quelldateien:</strong> <span style="font-family:ui-monospace,monospace;">' + esc(item.sourceFiles.join(', ')) + '</span></div>');
+            if (item.sections && item.sections.length) metaParts.push('<div><strong>Sections:</strong> ' + esc(item.sections.join(', ')) + '</div>');
+            if (item.assignedValues && item.assignedValues.length) metaParts.push('<div><strong>Werte / Zuweisungen:</strong> <span style="font-family:ui-monospace,monospace;color:#34d399;">' + esc(item.assignedValues.join(' | ')) + '</span></div>');
+            if (item.conditions && item.conditions.length) metaParts.push('<div><strong>Bedingungen:</strong> <span style="font-family:ui-monospace,monospace;color:#fcd34d;">' + esc(item.conditions.join(' | ')) + '</span></div>');
+            if (item.dtmfOptions && item.dtmfOptions.length) metaParts.push('<div><strong>DTMF-Optionen:</strong> <span style="font-family:ui-monospace,monospace;color:#38bdf8;">' + esc(item.dtmfOptions.join(' | ')) + '</span></div>');
+            if (item.timerSeconds != null) metaParts.push('<div><strong>Timer / Dauer:</strong> ' + item.timerSeconds + ' Sek.</div>');
+            if (item.endpointPath) metaParts.push('<div><strong>Endpunkt:</strong> <span style="font-family:ui-monospace,monospace;">' + esc(item.endpointPath) + '</span></div>');
+            if (item.scheduleSummary) metaParts.push('<div><strong>Zeitplan:</strong> ' + esc(item.scheduleSummary) + '</div>');
+            if (item.genesysTargetHint) metaParts.push('<div><strong>Genesys-Ziel:</strong> <span style="color:#818cf8;">' + esc(item.genesysTargetHint) + '</span></div>');
+
             rowsHtml +=
               '<tr><td colspan="8" class="inv-detail-cell">'
-                + '<div style="font-size:11px;font-weight:600;margin-bottom:6px;color:var(--text-main);">Fundstellen (' + itemOccs.length + '):</div>'
+                + (metaParts.length ? '<div style="display:flex;flex-direction:column;gap:4px;font-size:11px;margin-bottom:10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-card);">' + metaParts.join('') + '</div>' : '')
+                + '<div style="font-size:11px;font-weight:600;margin-bottom:6px;color:var(--text-main);">Fundstellen (' + occSlice.length + ' von ' + itemOccs.length + '):</div>'
                 + (itemOccs.length
                   ? '<div style="display:flex;flex-direction:column;gap:4px;">'
-                    + itemOccs.slice(0, 30).map(o =>
-                        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px solid var(--border);border-radius:5px;background:var(--bg-card);font-size:11px;">'
+                    + occSlice.map(o =>
+                        '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid var(--border);border-radius:5px;background:var(--bg-card);font-size:11px;">'
                           + '<div style="min-width:0;flex:1;">'
                             + '<strong>[' + esc(o.scriptNumber) + '] ' + esc(o.scriptName || '') + '</strong>'
+                            + (o.fileName ? ' · <span style="font-family:ui-monospace,monospace;color:var(--text-muted);">' + esc(o.fileName) + '</span>' : '')
                             + (o.sectionName ? ' · <span style="color:var(--text-muted);">' + esc(o.sectionName) + '</span>' : '')
                             + (o.lineNumber ? ' · Zeile ' + o.lineNumber : '')
-                            + (o.contextSnippet ? '<div style="font-family:ui-monospace,monospace;font-size:10.5px;color:var(--text-muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(o.contextSnippet) + '</div>' : '')
+                            + (o.command ? ' · ' + esc(o.command) : '')
+                            + (o.conditionContext ? '<div style="font-family:ui-monospace,monospace;font-size:10.5px;color:#fcd34d;margin-top:2px;word-break:break-word;">IF ' + esc(o.conditionContext) + '</div>' : '')
+                            + (o.extractedValue ? '<div style="font-family:ui-monospace,monospace;font-size:10.5px;color:#34d399;margin-top:1px;word-break:break-word;">Wert: ' + esc(o.extractedValue) + '</div>' : '')
+                            + (o.contextSnippet ? '<div style="font-family:ui-monospace,monospace;font-size:10.5px;color:var(--text-muted);margin-top:2px;word-break:break-all;">' + esc(o.contextSnippet) + '</div>' : '')
                           + '</div>'
-                          + '<button type="button" class="btn-inv-jump" data-jscript="' + esc(o.scriptNumber) + '" data-jname="' + esc(item.name) + '" style="padding:2px 8px;font-size:10.5px;">Skript öffnen →</button>'
+                          + '<button type="button" class="btn-inv-jump" data-jscript="' + esc(o.scriptNumber) + '" data-jname="' + esc(item.name) + '" style="padding:2px 8px;font-size:10.5px;flex-shrink:0;">Skript öffnen →</button>'
                         + '</div>'
                       ).join('')
                     + '</div>'
+                    + (itemOccs.length > 30 && !showAllForItem
+                      ? '<button type="button" class="btn-inv-show-all-occs" data-itemid="' + esc(item.id) + '" style="margin-top:6px;padding:4px 10px;font-size:11px;background:var(--bg-card);color:var(--text-main);border:1px solid var(--border-strong);border-radius:5px;cursor:pointer;">Alle ' + itemOccs.length + ' Fundstellen anzeigen</button>'
+                      : '')
                   : '<div style="font-size:11px;color:var(--text-muted);">Keine einzelnen Fundstellen erfasst.</div>')
               + '</td></tr>';
           }
         });
         modalInvBody.innerHTML =
-          '<table class="inv-table"><thead><tr><th>Kategorie</th><th>Typ</th><th>Name / Ziel</th><th>Status</th><th style="text-align:right;">Funde</th><th style="text-align:right;">Skripte</th><th>Verwendet in</th><th>Details</th></tr></thead><tbody>'
+          '<table class="inv-table"><thead><tr><th>Kategorie</th><th>Typ</th><th>Name / Ziel</th><th>Status</th><th style="text-align:right;">Funde</th><th style="text-align:right;">Skripte</th><th>Alle Skripte</th><th>Details</th></tr></thead><tbody>'
           + rowsHtml + '</tbody></table>'
-          + (items.length > shown.length ? '<div style="padding:8px 14px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);">Zeige ' + shown.length + ' von ' + items.length + ' Einträgen (Export enthält alle).</div>' : '');
+          + (items.length > shown.length ? '<div style="padding:8px 14px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);">Zeige ' + shown.length + ' von ' + items.length + ' Einträgen (Export enthält alle 100 %).</div>' : '');
 
         modalInvBody.querySelectorAll('tr.inv-row-main').forEach(tr => {
           tr.addEventListener('click', () => {
@@ -11730,46 +11915,222 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
             renderInventoryModal();
           });
         });
-        modalInvBody.querySelectorAll('.btn-inv-jump').forEach(jb => {
-          jb.addEventListener('click', e => {
+        modalInvBody.querySelectorAll('.btn-inv-show-all-occs').forEach(btn => {
+          btn.addEventListener('click', e => {
             e.stopPropagation();
-            const sc = jb.getAttribute('data-jscript');
-            const nm = jb.getAttribute('data-jname');
-            closeInventoryModal();
-            if (sc) jumpToScriptOrNode(sc, nm || sc);
+            invModalShowAllOccsForId = btn.getAttribute('data-itemid') || '';
+            renderInventoryModal();
           });
         });
-      } else {
+        bindInvJumpButtons(modalInvBody);
+      } else if (invModalView === 'occurrences') {
         const occs = filtered.occurrences || [];
         if (!occs.length) {
           modalInvBody.innerHTML = '<div style="padding:28px;text-align:center;color:var(--text-muted);">Keine Einzelfunde für diesen Filter gefunden.</div>';
           return;
         }
-        const shown = occs.slice(0, 450);
+        const limit = invModalShowAllOccsTable ? occs.length : 350;
+        const shown = occs.slice(0, limit);
         modalInvBody.innerHTML =
-          '<table class="inv-table"><thead><tr><th>Kategorie</th><th>Element</th><th>Status</th><th>Skript</th><th>Section / Zeile</th><th>Befehl / Auszug</th><th></th></tr></thead><tbody>'
+          '<table class="inv-table"><thead><tr><th>Element</th><th>Typ / Status</th><th>Skript &amp; Datei</th><th>Section / Zeile</th><th>Befehl</th><th>Bedingung &amp; Wert</th><th>Quelltext-Auszug</th><th></th></tr></thead><tbody>'
           + shown.map(o =>
               '<tr class="inv-row-main">'
-                + '<td style="white-space:nowrap;color:var(--text-muted);">' + esc(o.categoryLabel) + '</td>'
-                + '<td style="font-family:ui-monospace,monospace;font-weight:600;">' + esc(o.itemName) + '</td>'
-                + '<td><span class="inv-status-pill ' + invStatusBadgeClass(o.status) + '">' + esc(o.statusLabel) + '</span></td>'
-                + '<td style="white-space:nowrap;"><strong>' + esc(o.scriptNumber) + '</strong> ' + esc(o.scriptName || '') + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-weight:600;word-break:break-word;">' + esc(o.itemName) + '</td>'
+                + '<td style="white-space:nowrap;">' + esc(o.subTypeLabel) + ' · <span class="inv-status-pill ' + invStatusBadgeClass(o.status) + '">' + esc(o.statusLabel) + '</span></td>'
+                + '<td style="white-space:nowrap;"><strong>' + esc(o.scriptNumber) + '</strong>' + (o.fileName ? '<div style="font-size:10px;color:var(--text-muted);font-family:ui-monospace,monospace;">' + esc(o.fileName) + '</div>' : '') + '</td>'
                 + '<td style="white-space:nowrap;color:var(--text-muted);">' + esc((o.sectionName || '—') + (o.lineNumber ? ' · Z.' + o.lineNumber : '')) + '</td>'
-                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(o.contextSnippet || o.command || '') + '">' + esc(o.contextSnippet || o.command || '—') + '</td>'
+                + '<td style="white-space:nowrap;">' + esc(o.command || '—') + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;max-width:240px;word-break:break-word;">'
+                  + (o.conditionContext ? '<div style="color:#fcd34d;">IF ' + esc(o.conditionContext) + '</div>' : '')
+                  + (o.extractedValue ? '<div style="color:#34d399;">' + esc(o.extractedValue) + '</div>' : '')
+                  + (!o.conditionContext && !o.extractedValue ? '—' : '')
+                + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;max-width:300px;word-break:break-all;" title="' + esc(o.contextSnippet || '') + '">' + esc(o.contextSnippet || '—') + '</td>'
                 + '<td><button type="button" class="btn-inv-jump" data-jscript="' + esc(o.scriptNumber) + '" data-jname="' + esc(o.itemName) + '" style="padding:2px 7px;font-size:10.5px;">→</button></td>'
               + '</tr>'
             ).join('')
           + '</tbody></table>'
-          + (occs.length > shown.length ? '<div style="padding:8px 14px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);">Zeige ' + shown.length + ' von ' + occs.length + ' Einzelfunden (Export enthält alle).</div>' : '');
-
-        modalInvBody.querySelectorAll('.btn-inv-jump').forEach(jb => {
-          jb.addEventListener('click', () => {
-            const sc = jb.getAttribute('data-jscript');
-            const nm = jb.getAttribute('data-jname');
-            closeInventoryModal();
-            if (sc) jumpToScriptOrNode(sc, nm || sc);
+          + (occs.length > shown.length
+            ? '<div style="padding:8px 14px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>Zeige ' + shown.length + ' von ' + occs.length + ' Fundstellen (Export enthält alle 100 %).</span><button type="button" id="btn-inv-show-all-occs-table" style="padding:4px 10px;font-size:11px;background:var(--bg-card);color:var(--text-main);border:1px solid var(--border-strong);border-radius:5px;cursor:pointer;">Alle ' + occs.length + ' anzeigen</button></div>'
+            : '');
+        const btnAll = modalInvBody.querySelector('#btn-inv-show-all-occs-table');
+        if (btnAll) {
+          btnAll.addEventListener('click', () => {
+            invModalShowAllOccsTable = true;
+            renderInventoryModal();
           });
-        });
+        }
+        bindInvJumpButtons(modalInvBody);
+      } else if (invModalView === 'scripts') {
+        const scripts = filtered.scriptCatalog || [];
+        const fc = filtered.folderClassification || null;
+        const fcEntries = (fc && fc.entries) || [];
+        let html = '<div style="padding:14px 18px;display:flex;flex-direction:column;gap:18px;">';
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Geladener Skript-Katalog (' + scripts.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Skript &amp; Datei</th><th>Root-Set / Einstieg</th><th>CDN &amp; DNIS</th><th style="text-align:right;">Regeln / Zeilen</th><th>Aufrufer &amp; Ziele</th><th>Öffnungszeiten</th><th>Genesys</th><th></th></tr></thead><tbody>'
+          + (scripts.length ? scripts.map(s =>
+              '<tr>'
+                + '<td><strong>' + esc(s.scriptNumber) + '</strong> ' + esc(s.scriptName || '') + '<div style="font-size:10px;color:var(--text-muted);font-family:ui-monospace,monospace;">' + esc(s.fileName || '') + '</div></td>'
+                + '<td style="white-space:nowrap;">' + esc(s.isMaster ? 'Master (Root-Set)' : s.isInActiveRootSet ? 'Aktives Root-Set' : 'Verbunden') + (s.rootSource ? '<div style="font-size:10px;color:var(--text-muted);">' + esc(s.rootSource) + '</div>' : '') + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + (s.cdnAlias ? 'CDN: ' + esc(s.cdnAlias) + '<br/>' : '') + ((s.entryDnisNumbers && s.entryDnisNumbers.length) ? 'DNIS: ' + esc(s.entryDnisNumbers.join(', ')) : (!s.cdnAlias ? '—' : '')) + '</td>'
+                + '<td style="text-align:right;font-family:ui-monospace,monospace;white-space:nowrap;">' + (s.ruleCount || 0) + ' / ' + (s.lineCount || 0) + '</td>'
+                + '<td style="font-size:10.5px;max-width:260px;word-break:break-word;">'
+                  + ((s.incomingCallers && s.incomingCallers.length) ? '<div style="color:var(--text-muted);">Von: ' + esc(s.incomingCallers.join(', ')) + '</div>' : '')
+                  + ((s.outgoingTargets && s.outgoingTargets.length) ? '<div>Nach: ' + esc(s.outgoingTargets.join(', ')) + '</div>' : '')
+                  + ((s.missingTargets && s.missingTargets.length) ? '<div style="color:#fb7185;">Fehlend: ' + esc(s.missingTargets.join(', ')) + '</div>' : '')
+                + '</td>'
+                + '<td style="font-size:10.5px;max-width:220px;word-break:break-word;">' + esc(s.scheduleSummary || '—') + '</td>'
+                + '<td style="white-space:nowrap;font-size:10.5px;">' + (s.genesysReadiness ? '<span class="inv-status-pill ' + invStatusBadgeClass(s.genesysReadiness) + '">' + esc(s.genesysReadiness) + '</span>' : '—') + '</td>'
+                + '<td><button type="button" class="btn-inv-jump" data-jscript="' + esc(s.scriptNumber) + '" data-jname="' + esc(s.scriptName || s.scriptNumber) + '" style="padding:2px 7px;font-size:10.5px;">→</button></td>'
+              + '</tr>'
+            ).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">Keine Skripte für diesen Filter.</td></tr>')
+          + '</tbody></table></div>';
+
+        const fcModeLabel = fc ? (fc.mode === 'all' ? 'Modus: Vollanalyse' : 'Modus: Verbundener Import') : '';
+        html += '<div><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;">'
+          + '<span style="font-size:13px;font-weight:700;">Ordner-Klassifikation &amp; Root-Set' + (fc && fc.folderName ? ' (' + esc(fc.folderName) + ')' : '') + '</span>'
+          + (fcModeLabel ? '<span style="padding:2px 7px;border-radius:4px;border:1px solid rgba(99,102,241,0.45);background:rgba(49,46,129,0.28);font-size:10.5px;font-weight:600;color:#c7d2fe;">' + esc(fcModeLabel) + '</span>' : '')
+          + '</div>';
+        if (!fc) {
+          html += '<div style="padding:12px;border:1px solid var(--border);border-radius:6px;font-size:11.5px;color:var(--text-muted);">Keine Ordner-Klassifikation im Export vorhanden (wird beim Ordner-Import automatisch erfasst).</div>';
+        } else {
+          const fcCounts = fc.counts || {};
+          const fcIndexed = Number(fcCounts.indexedOnlyCount || 0);
+          const refKindLabels = {
+            static_direct: 'Direkter Aufruf',
+            conditional_static: 'Bedingter Aufruf',
+            dynamic_variable: 'Dynamische Variable',
+            config_or_external: 'Konfigurations- / Nummern-Dispatch',
+            external_entry_hint: 'Externer Einstiegshinweis',
+          };
+          if (fcIndexed > 0) {
+            const fcSummaryText = fcIndexed === 1
+              ? '1 Datei ist im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt ist — sie wurde separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+              : fcIndexed + ' Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.';
+            html += '<div style="padding:10px 12px;margin-bottom:10px;border:1px solid rgba(99,102,241,0.38);background:rgba(49,46,129,0.22);border-radius:6px;font-size:11.5px;line-height:1.45;">'
+              + '<div style="color:var(--text-main);margin-bottom:4px;">' + esc(fcSummaryText) + '</div>'
+              + '<div style="display:flex;flex-wrap:wrap;gap:10px;font-size:10.5px;color:var(--text-muted);font-family:ui-monospace,monospace;">'
+              + '<span style="color:#34d399;">Root-Set geladen: ' + Number(fcCounts.loadedFromActiveRootSet || 0) + '</span>'
+              + '<span style="color:#38bdf8;">Ext. Einstieg: ' + Number(fcCounts.likelyExternalEntry || 0) + '</span>'
+              + '<span style="color:#fbbf24;">Referenziert (nicht erreichbar): ' + Number(fcCounts.referencedButNotReachable || 0) + '</span>'
+              + '<span style="color:#c4b5fd;">Dynamisch/Indirekt: ' + Number(fcCounts.dynamicallyOrIndirectlyReferenced || 0) + '</span>'
+              + '<span>Ohne erkennbare Referenz: ' + Number(fcCounts.unreferencedOrOrphanCandidate || 0) + '</span>'
+              + (Number(fcCounts.ambiguousCount || 0) > 0 ? '<span style="color:#fda4af;">Mehrdeutig: ' + Number(fcCounts.ambiguousCount || 0) + '</span>' : '')
+              + '</div></div>';
+          }
+          html += '<table class="inv-table"><thead><tr><th>Dateiname &amp; Pfad</th><th>Klassifikation</th><th>Konfidenz &amp; Begründung</th><th>Aliase &amp; Einstiege</th><th>Referenziert von &amp; Art</th><th>Begründung / Mehrdeutigkeit</th></tr></thead><tbody>'
+            + (fcEntries.length ? fcEntries.map(e => {
+                const ambAliases = (e.ambiguousAliases || []).filter(Boolean);
+                const ambCands = (e.ambiguousCandidates || []).filter(Boolean);
+                const ambDetail = e.isAmbiguous
+                  ? (ambAliases.length && ambCands.length
+                    ? 'Alias-Kollision (' + ambAliases.join(', ') + ') mit: ' + ambCands.join(', ')
+                    : ambCands.length
+                    ? 'Konkurrierende Kandidaten: ' + ambCands.join(', ')
+                    : ambAliases.length
+                    ? 'Alias-Kollision (' + ambAliases.join(', ') + ')'
+                    : 'Mehrdeutige Zuordnung')
+                  : '';
+                const refKindsStr = (e.referenceKinds || []).map(k => refKindLabels[k] || k).join(', ');
+                return '<tr>'
+                  + '<td style="font-family:ui-monospace,monospace;">' + esc(e.filename) + (e.relativePath && e.relativePath !== e.filename ? '<div style="font-size:10px;color:var(--text-muted);">' + esc(e.relativePath) + '</div>' : '') + '</td>'
+                  + '<td><span class="inv-status-pill ' + invStatusBadgeClass(e.status) + '">' + esc(e.statusLabel || e.status) + '</span>'
+                  + (e.isAmbiguous ? '<div style="margin-top:3px;"><span class="inv-status-pill" style="background:rgba(159,18,57,0.35);color:#fecdd3;border:1px solid rgba(244,63,94,0.45);">Mehrdeutig</span></div>' : '')
+                  + '</td>'
+                  + '<td style="font-size:10.5px;max-width:240px;word-break:break-word;"><div><strong>' + esc(e.confidenceLabel || e.confidence || '') + '</strong> · ' + (e.analysisDepth === 'parsed' ? 'Geparst' : 'Index') + '</div>'
+                  + (e.confidenceReason ? '<div style="color:var(--text-muted);margin-top:2px;">' + esc(e.confidenceReason) + '</div>' : '')
+                  + '</td>'
+                  + '<td style="font-size:10.5px;word-break:break-word;">' + esc([].concat(e.aliases || [], e.cdnAliases || [], e.entryPointHints || []).join(', ') || '—') + '</td>'
+                  + '<td style="font-size:10.5px;word-break:break-word;"><div style="font-family:ui-monospace,monospace;">' + esc((e.referencedBy || []).join(', ') || '—') + '</div>'
+                  + (refKindsStr ? '<div style="color:#a5b4fc;margin-top:2px;">' + esc(refKindsStr) + '</div>' : '')
+                  + '</td>'
+                  + '<td style="font-size:10.5px;color:var(--text-muted);word-break:break-word;"><div>' + esc(e.notLoadedReason || e.classificationSource || '—') + '</div>'
+                  + (ambDetail ? '<div style="color:#fda4af;margin-top:2px;">' + esc(ambDetail) + '</div>' : '')
+                  + '</td>'
+                + '</tr>';
+              }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">Keine Ordnerdateien für diesen Filter.</td></tr>')
+            + '</tbody></table>';
+        }
+        html += '</div></div>';
+        modalInvBody.innerHTML = html;
+        bindInvJumpButtons(modalInvBody);
+      } else if (invModalView === 'genesys') {
+        const gm = filtered.genesysMigration || null;
+        const gScripts = (gm && gm.scripts) || [];
+        const hRecs = filtered.holidayDbRecords || [];
+        let html = '<div style="padding:14px 18px;display:flex;flex-direction:column;gap:18px;">';
+        if (gm) {
+          const gSum = gm.summary || {};
+          html += '<div style="font-size:11.5px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums;">'
+            + '<span><strong>Modus:</strong> ' + esc(gm.modeLabel || '') + '</span>'
+            + '<span>· <strong>Readiness:</strong> ' + esc(gm.overallReadiness || 'LOW') + '</span>'
+            + '<span>· LOW ' + (gSum.lowCount || 0) + ' / MED ' + (gSum.mediumCount || 0) + ' / HIGH ' + (gSum.highCount || 0) + '</span>'
+            + '<span>· YAML valide: ' + (gSum.yamlValidScriptCount || 0) + '/' + (gSum.totalScripts || gScripts.length) + '</span>'
+            + '<span>· Holiday-DB: ' + (gSum.holidayResolvedCount || 0) + ' aufgelöst / ' + (gSum.holidayReviewCount || 0) + ' Review</span>'
+            + '</div>';
+        }
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Genesys Cloud Skript-Readiness &amp; Archy-YAML (' + gScripts.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Skript</th><th>Readiness</th><th>Archy-YAML</th><th>YAML / Befunde</th><th style="text-align:right;">Aktionen / APIs</th><th>Gründe</th><th></th></tr></thead><tbody>'
+          + (gScripts.length ? gScripts.map(gs =>
+              '<tr>'
+                + '<td><strong>' + esc(gs.scriptNumber) + '</strong> ' + esc(gs.scriptName || '') + '</td>'
+                + '<td><span class="inv-status-pill ' + invStatusBadgeClass(gs.readiness) + '">' + esc(gs.readiness) + '</span></td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(gs.archyFilename || '') + '</td>'
+                + '<td style="white-space:nowrap;font-size:10.5px;">' + (gs.yamlValid ? 'YAML OK' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler')) + ' · ' + (gs.warningCount || 0) + ' Warn. · ' + (gs.irFindingCount || 0) + ' IR</td>'
+                + '<td style="text-align:right;font-family:ui-monospace,monospace;white-space:nowrap;">' + (gs.actionCount || 0) + ' / ' + (gs.externalApiCount || 0) + '</td>'
+                + '<td style="font-size:10.5px;color:var(--text-muted);word-break:break-word;">' + esc((gs.readinessReasons || []).join(' · ') || 'Keine Blocker') + '</td>'
+                + '<td><button type="button" class="btn-inv-jump" data-jscript="' + esc(gs.scriptNumber) + '" data-jname="' + esc(gs.scriptName || gs.scriptNumber) + '" style="padding:2px 7px;font-size:10.5px;">→</button></td>'
+              + '</tr>'
+            ).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:14px;">Keine Genesys-Daten verfügbar.</td></tr>')
+          + '</tbody></table></div>';
+
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Holiday-DB Zuordnungen (' + hRecs.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Skript</th><th>Variable / Boolean</th><th>Zieltyp &amp; Zielname</th><th>Status</th><th>Section / Zeile</th><th>Originalausdruck</th></tr></thead><tbody>'
+          + (hRecs.length ? hRecs.map(hl =>
+              '<tr>'
+                + '<td style="font-family:ui-monospace,monospace;">' + esc(hl.scriptNumber) + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(hl.variableName) + ' → ' + esc(hl.booleanVarName) + '</td>'
+                + '<td style="font-size:10.5px;">' + esc(hl.lookupTargetLabel || hl.lookupTarget) + '<div style="font-family:ui-monospace,monospace;color:#38bdf8;">' + esc(hl.targetName) + '</div></td>'
+                + '<td><span class="inv-status-pill ' + invStatusBadgeClass(hl.status) + '">' + esc(hl.statusLabel || hl.status) + '</span></td>'
+                + '<td style="white-space:nowrap;">' + esc(hl.section || '') + ' · Z.' + (hl.lineNumber || '') + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;word-break:break-word;">' + esc(hl.originalExpression || '') + (hl.replacedSubflow ? '<div style="color:#34d399;">Ersetzt: ' + esc(hl.replacedSubflow) + '</div>' : '') + '</td>'
+              + '</tr>'
+            ).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">Keine Holiday-DB-Einträge gefunden.</td></tr>')
+          + '</tbody></table></div></div>';
+
+        modalInvBody.innerHTML = html;
+        bindInvJumpButtons(modalInvBody);
+      } else {
+        const findings = (filtered.genesysMigration && filtered.genesysMigration.findings) || [];
+        const issueItems = (filtered.items || []).filter(i => i.status !== 'active');
+        let html = '<div style="padding:14px 18px;display:flex;flex-direction:column;gap:18px;">';
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Genesys-, FlowIR- &amp; YAML-Befunde (' + findings.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Schweregrad / Quelle</th><th>Code / Kategorie</th><th>Skript / Zeile</th><th>Befund &amp; Empfehlung</th><th></th></tr></thead><tbody>'
+          + (findings.length ? findings.map(f =>
+              '<tr>'
+                + '<td style="white-space:nowrap;"><span class="inv-status-pill ' + invStatusBadgeClass(f.severity) + '">' + esc(f.severityLabel || f.severity) + '</span> <span style="color:var(--text-muted);">' + esc(f.sourceLabel || f.source) + '</span></td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(f.code) + '<div style="color:var(--text-muted);font-family:inherit;">' + esc(f.category || '') + '</div></td>'
+                + '<td style="font-family:ui-monospace,monospace;white-space:nowrap;">' + esc(f.scriptNumber) + (f.lineNumber ? ' · Z.' + f.lineNumber : '') + '</td>'
+                + '<td style="font-size:11px;word-break:break-word;">' + esc(f.message) + (f.suggestion ? '<div style="font-size:10.5px;color:var(--text-muted);margin-top:2px;">' + esc(f.suggestion) + '</div>' : '') + '</td>'
+                + '<td><button type="button" class="btn-inv-jump" data-jscript="' + esc(f.scriptNumber) + '" data-jname="' + esc(f.code) + '" style="padding:2px 7px;font-size:10.5px;">→</button></td>'
+              + '</tr>'
+            ).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">Keine Migrations-Befunde.</td></tr>')
+          + '</tbody></table></div>';
+
+        html += '<div><div style="font-size:13px;font-weight:700;margin-bottom:8px;">Avaya Inventar-Auffälligkeiten (' + issueItems.length + ')</div>'
+          + '<table class="inv-table"><thead><tr><th>Status / Typ</th><th>Element / Name</th><th>Alle Skripte</th><th>Details</th></tr></thead><tbody>'
+          + (issueItems.length ? issueItems.map(a =>
+              '<tr>'
+                + '<td style="white-space:nowrap;"><span class="inv-status-pill ' + invStatusBadgeClass(a.status) + '">' + esc(a.statusLabel) + '</span> · ' + esc(a.subTypeLabel) + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-weight:600;word-break:break-word;">' + esc(a.name) + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;word-break:break-word;">' + esc(a.scriptsSummary || '—') + '</td>'
+                + '<td style="font-size:11px;color:var(--text-muted);word-break:break-word;">' + esc(a.details || '—') + '</td>'
+              + '</tr>'
+            ).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px;">Keine Avaya Inventar-Auffälligkeiten.</td></tr>')
+          + '</tbody></table></div></div>';
+
+        modalInvBody.innerHTML = html;
+        bindInvJumpButtons(modalInvBody);
       }
     }
 
@@ -11805,6 +12166,13 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     document.querySelectorAll('#modal-inv-view-group .seg-btn').forEach(b => {
       b.addEventListener('click', () => {
         invModalView = b.getAttribute('data-iview') || 'summary';
+        if (selInvCsvMode) {
+          if (invModalView === 'summary') selInvCsvMode.value = 'summary';
+          else if (invModalView === 'occurrences') selInvCsvMode.value = 'occurrences';
+          else if (invModalView === 'scripts') selInvCsvMode.value = 'scripts';
+          else if (invModalView === 'genesys') selInvCsvMode.value = 'genesys';
+          else if (invModalView === 'issues') selInvCsvMode.value = 'findings';
+        }
         renderInventoryModal();
       });
     });
@@ -11835,7 +12203,8 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     if (btnInvCsv) {
       btnInvCsv.addEventListener('click', () => {
         const b = getInventoryExportBundle();
-        if (b) downloadInventoryCsvFromBundle(b, invModalView === 'occurrences' ? 'occurrences' : 'summary', 'Callflow-Inventar.csv');
+        const mode = (selInvCsvMode && selInvCsvMode.value) || (invModalView === 'occurrences' ? 'occurrences' : 'summary');
+        if (b) downloadInventoryCsvFromBundle(b, mode, 'Callflow-Inventar-' + mode + '.csv');
       });
     }
     if (btnInvJson) {

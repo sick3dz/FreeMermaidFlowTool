@@ -2,10 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP,
   autoResolveConnectedScriptsFromFolder,
   buildFolderMetadataIndex,
   findEntryMainFileInFolderPool,
   findSafeAliasMatchInFolderIndex,
+  formatConnectedImportNotLoadedSummary,
+  formatFolderAmbiguityDetail,
+  formatFolderImportModeLabel,
+  formatFolderReferenceKindLabel,
   importCallflowFile,
   indexScriptFolderFiles,
   loadAllScriptsFromFolder,
@@ -790,6 +795,304 @@ SECTION Init
         counts.unreferencedOrOrphanCandidate
     ).toBe(counts.totalFiles);
     expect(counts.loadedCount + counts.indexedOnlyCount).toBe(counts.totalFiles);
+    expect(formatConnectedImportNotLoadedSummary(counts.indexedOnlyCount)).toBe(
+      '4 Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+  });
+
+  it('11. formats dynamic connected-import not-loaded summaries with exact required wording and tooltip clarity', () => {
+    expect(formatConnectedImportNotLoadedSummary(85)).toBe(
+      '85 Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+    expect(formatConnectedImportNotLoadedSummary(12)).toBe(
+      '12 Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+    expect(formatConnectedImportNotLoadedSummary(1)).toBe(
+      '1 Datei ist im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt ist — sie wurde separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+    expect(formatConnectedImportNotLoadedSummary(85, { moduleVariant: true })).toBe(
+      '85 Dateien wurden im aktuellen connected Import nicht als Module geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+    expect(formatConnectedImportNotLoadedSummary(1, { moduleVariant: true })).toBe(
+      '1 Datei wurde im aktuellen connected Import nicht als Modul geladen. Das bedeutet nicht automatisch, dass sie unbenutzt ist — sie wurde separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+
+    expect(CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP).toContain('Nicht geladen bedeutet nicht automatisch unbenutzt');
+    expect(CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP).toContain('separat nach Referenztyp und Erreichbarkeit klassifiziert');
+    expect(CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP).toContain('Alle Skripte analysieren und klassifizieren');
+  });
+
+  it('12. wires the updated connected-import summary wording and tooltips across all active UI and export surfaces without hardcoding counts', () => {
+    const rootDir = path.resolve(__dirname, '../..');
+    const inspectorSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/CallflowInspector.tsx'),
+      'utf8'
+    );
+    const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+    const newModalSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/NewCallflowModal.tsx'),
+      'utf8'
+    );
+    const invModalSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/InventoryModal.tsx'),
+      'utf8'
+    );
+    const exporterSrc = fs.readFileSync(
+      path.join(rootDir, 'src/utils/inventoryExporter.ts'),
+      'utf8'
+    );
+    const engineSrc = fs.readFileSync(
+      path.join(rootDir, 'src/utils/callflowEngine.ts'),
+      'utf8'
+    );
+
+    // Connected-import summary tile must no longer show bare misleading "Nicht geladen" label
+    expect(inspectorSrc).not.toContain(": 'Nicht geladen'");
+    expect(inspectorSrc).not.toContain('85 Dateien sind im aktuellen connected Import');
+
+    // All primary connected-import React surfaces use the dynamic formatter & tooltip
+    expect(inspectorSrc).toContain('formatConnectedImportNotLoadedSummary');
+    expect(inspectorSrc).toContain('CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP');
+    expect(appSrc).toContain('formatConnectedImportNotLoadedSummary');
+    expect(newModalSrc).toContain('formatConnectedImportNotLoadedSummary');
+    expect(newModalSrc).toContain('CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP');
+    expect(invModalSrc).toContain('formatConnectedImportNotLoadedSummary');
+    expect(invModalSrc).toContain('CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP');
+
+    // Excel export & offline Callflow.html also include the exact wording pattern dynamically
+    expect(exporterSrc).toContain('formatConnectedImportNotLoadedSummary');
+    expect(exporterSrc).toContain(
+      'Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+    expect(engineSrc).toContain(
+      'Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.'
+    );
+  });
+
+  it('13. produces specific confidenceReason, ambiguousAliases, and formatted evidence helpers for representative classified files', async () => {
+    const files = [
+      makeVirtualFile(
+        'Main.s',
+        `
+SECTION Init
+  ASSIGN "generic_prefix_" + lv_suffix TO lv_prefix_target
+  EXECUTE lv_prefix_target
+  READVAR lv_runtime_dispatch
+  EXECUTE lv_runtime_dispatch
+  EXECUTE 5500
+  ROUTE CALL 4100
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_external_entry_high.s',
+        `
+/* CDN: 4200 */
+SECTION Start
+  WHERE DNIS EQUALS 4200
+  EXECUTE generic_nested_sub
+  ASSIGN "generic_exact_dynamic" TO lv_known_target
+  EXECUTE lv_known_target
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_session_starter.s',
+        `
+SECTION Start
+  OPEN VOICE SESSION
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_nested_sub.s',
+        `
+SECTION Sub
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_exact_dynamic.s',
+        `
+SECTION Dyn
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_prefix_handler.s',
+        `
+SECTION Pref
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_numeric_route.s',
+        `
+/* CDN: 4100 */
+SECTION Route
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_variant_alpha.s',
+        `
+/* CDN: 5500 */
+SECTION A
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_variant_beta.s',
+        `
+/* CDN: 5500 */
+SECTION B
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+      makeVirtualFile(
+        'generic_unreferenced_sample.s',
+        `
+SECTION Idle
+  DISCONNECT
+`,
+        'GenericSuite'
+      ),
+    ];
+
+    const pool = indexScriptFolderFiles(files);
+    const startRes = await importCallflowFile(files[0], { isMasterHint: true });
+    const seedModules = promoteEntryModuleToMain(startRes.modules, startRes.modules[0].scriptNumber);
+
+    const summary = await autoResolveConnectedScriptsFromFolder(seedModules, pool, {
+      masterScriptNumber: 'Main',
+      selectedStartKeys: ['main'],
+    });
+
+    const byKey = summary.classificationReport!.byCanonicalKey;
+
+    // 1. Loaded root-set file -> high confidence with explicit traversal reason
+    expect(byKey['main']?.confidence).toBe('high');
+    expect(byKey['main']?.confidenceReason).toContain('Root-Set-Traversierung');
+
+    // 2. High-confidence external entry (CDN + DNIS signals)
+    expect(byKey['generic_external_entry_high']?.status).toBe('likely_external_entry');
+    expect(byKey['generic_external_entry_high']?.confidence).toBe('high');
+    expect(byKey['generic_external_entry_high']?.confidenceReason).toContain('CDN/DNIS');
+
+    // 3. Medium-confidence external entry (single inbound session hint without CDN/DNIS)
+    expect(byKey['generic_session_starter']?.status).toBe('likely_external_entry');
+    expect(byKey['generic_session_starter']?.confidence).toBe('medium');
+    expect(byKey['generic_session_starter']?.confidenceReason).toContain('ohne CDN/DNIS');
+
+    // 4. Static reference outside active root set -> high confidence citing caller
+    expect(byKey['generic_nested_sub']?.status).toBe(
+      'referenced_but_not_reachable_from_active_root_set'
+    );
+    expect(byKey['generic_nested_sub']?.confidence).toBe('high');
+    expect(byKey['generic_nested_sub']?.confidenceReason).toContain('Exakter statischer Basisnamen-Treffer');
+    expect(byKey['generic_nested_sub']?.confidenceReason).toContain('generic_external_entry_high.s');
+
+    // 5. Ambiguous alias collision -> low confidence + ambiguousAliases + competing candidates
+    const alpha = byKey['generic_variant_alpha'];
+    expect(alpha?.status).toBe('referenced_but_not_reachable_from_active_root_set');
+    expect(alpha?.confidence).toBe('low');
+    expect(alpha?.isAmbiguous).toBe(true);
+    expect(alpha?.ambiguousAliases).toContain('5500');
+    expect(alpha?.ambiguousCandidates).toContain('generic_variant_beta.s');
+    expect(alpha?.confidenceReason).toContain('Alias-Kollision');
+    expect(formatFolderAmbiguityDetail(alpha!)).toContain('Alias-Kollision (5500)');
+    expect(formatFolderAmbiguityDetail(alpha!)).toContain('generic_variant_beta.s');
+
+    // 6. Dynamic variable with exact literal -> high confidence naming variable & caller
+    expect(byKey['generic_exact_dynamic']?.status).toBe('dynamically_or_indirectly_referenced');
+    expect(byKey['generic_exact_dynamic']?.confidence).toBe('high');
+    expect(byKey['generic_exact_dynamic']?.confidenceReason).toContain('lv_known_target');
+
+    // 7. Dynamic prefix variable -> medium confidence naming variable & caller
+    expect(byKey['generic_prefix_handler']?.status).toBe('dynamically_or_indirectly_referenced');
+    expect(byKey['generic_prefix_handler']?.confidence).toBe('medium');
+    expect(byKey['generic_prefix_handler']?.confidenceReason).toContain('lv_prefix_target');
+
+    // 8. Numeric CDN/route dispatch -> explicit confidence reason
+    expect(byKey['generic_numeric_route']?.confidenceReason).toBeTruthy();
+
+    // 9. Unreferenced file under unresolved dynamic dispatch -> low confidence explaining dynamic uncertainty
+    expect(byKey['generic_unreferenced_sample']?.status).toBe('unreferenced_or_orphan_candidate');
+    expect(byKey['generic_unreferenced_sample']?.confidence).toBe('low');
+    expect(byKey['generic_unreferenced_sample']?.confidenceReason).toContain(
+      'Unaufgelöster dynamischer Aufruf'
+    );
+
+    // 8. Reference kind & mode label formatters
+    expect(formatFolderReferenceKindLabel('static_direct')).toBe('Direkter Aufruf');
+    expect(formatFolderReferenceKindLabel('dynamic_variable')).toBe('Dynamische Variable');
+    expect(formatFolderImportModeLabel('connected')).toBe('Modus: Verbundener Import');
+    expect(formatFolderImportModeLabel('all')).toBe('Modus: Vollanalyse');
+  });
+
+  it('14. verifies renamed KPI tile, full-folder filter-state reset/controls, per-file evidence, ambiguity details, and persistent mode indicators in UI', () => {
+    const rootDir = path.resolve(__dirname, '../..');
+    const inspectorSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/CallflowInspector.tsx'),
+      'utf8'
+    );
+    const newModalSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/NewCallflowModal.tsx'),
+      'utf8'
+    );
+    const invModalSrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/InventoryModal.tsx'),
+      'utf8'
+    );
+    const exporterSrc = fs.readFileSync(
+      path.join(rootDir, 'src/utils/inventoryExporter.ts'),
+      'utf8'
+    );
+    const engineSrc = fs.readFileSync(
+      path.join(rootDir, 'src/utils/callflowEngine.ts'),
+      'utf8'
+    );
+
+    // B. Connected KPI tile uses explicit non-ambiguous label instead of bare 'Klassifiziert'
+    expect(inspectorSrc).toContain("'Nicht geladen, aber klassifiziert'");
+    expect(inspectorSrc).toContain("'Vollständig klassifiziert'");
+    expect(inspectorSrc).not.toContain(": 'Klassifiziert'");
+
+    // C. Full-folder mode resets filter on mode change AND renders visible filter controls + reset button
+    expect(inspectorSrc).toContain("setClassificationFilter('all')");
+    expect(inspectorSrc).toContain('[lastFolderResolveSummary?.mode, lastFolderResolveSummary?.folderName]');
+    expect(inspectorSrc).toContain('Filter zurücksetzen');
+
+    // A & D. Per-file evidence & ambiguity details in main inspector and secondary views
+    expect(inspectorSrc).toContain('confidenceReason');
+    expect(inspectorSrc).toContain('Konfidenz-Begründung:');
+    expect(inspectorSrc).toContain('Referenzarten:');
+    expect(inspectorSrc).toContain('Referenziert von:');
+    expect(inspectorSrc).toContain('Einstiegshinweise:');
+    expect(inspectorSrc).toContain('formatFolderAmbiguityDetail');
+    expect(inspectorSrc).toContain('formatFolderReferenceKindLabel');
+    expect(invModalSrc).toContain('confidenceReason');
+    expect(invModalSrc).toContain('formatFolderAmbiguityDetail');
+    expect(invModalSrc).toContain('formatFolderReferenceKindLabel');
+    expect(exporterSrc).toContain('Konfidenz-Begründung');
+    expect(engineSrc).toContain('confidenceReason');
+    expect(engineSrc).toContain('Alias-Kollision');
+
+    // F. Persistent mode indicators & corrected NewCallflowModal onboarding copy
+    expect(inspectorSrc).toContain('formatFolderImportModeLabel');
+    expect(newModalSrc).toContain('formatFolderImportModeLabel');
+    expect(newModalSrc).not.toContain('Master-Gesamtkarte</strong> aller Skripte');
+    expect(invModalSrc).toContain('formatFolderImportModeLabel');
+    expect(exporterSrc).toContain('formatFolderImportModeLabel');
+    expect(engineSrc).toContain('Modus: Vollanalyse');
+    expect(engineSrc).toContain('Modus: Verbundener Import');
   });
 });
 

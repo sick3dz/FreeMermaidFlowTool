@@ -175,6 +175,7 @@ import {
   autoResolveConnectedScriptsFromFolder,
   extractFilesFromDataTransfer,
   findEntryMainFileInFolderPool,
+  formatConnectedImportNotLoadedSummary,
   importCallflowFile,
   indexScriptFolderFiles,
   isSupportedCallflowImportFilename,
@@ -2247,30 +2248,63 @@ function OfflineStudioApp() {
     if (scriptWorkspace.modules.length === 0) return;
     const bundle = buildWorkspaceInventory(scriptWorkspace, {
       diagramTitle: diagramTitle || undefined,
+      folderSummary: lastFolderResolveSummary || undefined,
+      genesysTranslation: genesysTranslation || undefined,
+      genesysCompatibilityStubMode,
+      genesysResolvedTargetConfig,
     });
     const blob = await exportInventoryXlsxBlob(bundle);
     triggerLocalDownload(blob, 'Callflow-Inventar.xlsx');
-  }, [scriptWorkspace, diagramTitle]);
+  }, [
+    scriptWorkspace,
+    diagramTitle,
+    lastFolderResolveSummary,
+    genesysTranslation,
+    genesysCompatibilityStubMode,
+    genesysResolvedTargetConfig,
+  ]);
 
   const handleExportInventoryCsv = useCallback(() => {
     if (scriptWorkspace.modules.length === 0) return;
     const bundle = buildWorkspaceInventory(scriptWorkspace, {
       diagramTitle: diagramTitle || undefined,
+      folderSummary: lastFolderResolveSummary || undefined,
+      genesysTranslation: genesysTranslation || undefined,
+      genesysCompatibilityStubMode,
+      genesysResolvedTargetConfig,
     });
     const csv = exportInventoryCsv(bundle, { mode: 'occurrences' });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     triggerLocalDownload(blob, 'Callflow-Inventar.csv');
-  }, [scriptWorkspace, diagramTitle]);
+  }, [
+    scriptWorkspace,
+    diagramTitle,
+    lastFolderResolveSummary,
+    genesysTranslation,
+    genesysCompatibilityStubMode,
+    genesysResolvedTargetConfig,
+  ]);
 
   const handleExportInventoryJson = useCallback(() => {
     if (scriptWorkspace.modules.length === 0) return;
     const bundle = buildWorkspaceInventory(scriptWorkspace, {
       diagramTitle: diagramTitle || undefined,
+      folderSummary: lastFolderResolveSummary || undefined,
+      genesysTranslation: genesysTranslation || undefined,
+      genesysCompatibilityStubMode,
+      genesysResolvedTargetConfig,
     });
     const json = exportInventoryJson(bundle);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     triggerLocalDownload(blob, 'Callflow-Inventar.json');
-  }, [scriptWorkspace, diagramTitle]);
+  }, [
+    scriptWorkspace,
+    diagramTitle,
+    lastFolderResolveSummary,
+    genesysTranslation,
+    genesysCompatibilityStubMode,
+    genesysResolvedTargetConfig,
+  ]);
 
   // Cursor-centered Canvas Wheel Zoom (5% up to 2000%) — 60fps direct transform, debounced UI sync
   const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -3785,9 +3819,9 @@ function OfflineStudioApp() {
         }
         const indexedSuffix =
           indexedOnlyCount > 0
-            ? ` · ${indexedOnlyCount} nicht geladen (${
-                classificationParts.length > 0 ? classificationParts.join(', ') : 'klassifiziert'
-              })`
+            ? ` ${formatConnectedImportNotLoadedSummary(indexedOnlyCount)}${
+                classificationParts.length > 0 ? ` (${classificationParts.join(', ')})` : ''
+              }`
             : '';
         const missingSuffix =
           nextWs.missingTargets.length > 0
@@ -3795,7 +3829,7 @@ function OfflineStudioApp() {
             : ' · 0 fehlend';
         showCanvasDropBanner(
           'success',
-          `Verbundener Skriptgraph („${pool.folderName}“): ${nextWs.modules.length} vom aktiven Root-Set geladen${indexedSuffix}${missingSuffix}.`
+          `Verbundener Skriptgraph („${pool.folderName}“): ${nextWs.modules.length} vom aktiven Root-Set geladen${missingSuffix}.${indexedSuffix}`
         );
       } finally {
         setIsAutoResolvingFolder(false);
@@ -3859,15 +3893,34 @@ function OfflineStudioApp() {
         refreshDiagramFromWorkspace(nextWs);
         const counts = summary.classificationCounts;
         const indexedOnlyCount = counts?.indexedOnlyCount ?? summary.unusedFolderFiles.length;
+        const startClassificationParts: string[] = [];
+        if (counts) {
+          if (counts.likelyExternalEntry > 0) {
+            startClassificationParts.push(`${counts.likelyExternalEntry} ext. Einstieg`);
+          }
+          if (counts.referencedButNotReachable > 0) {
+            startClassificationParts.push(`${counts.referencedButNotReachable} referenziert`);
+          }
+          if (counts.dynamicallyOrIndirectlyReferenced > 0) {
+            startClassificationParts.push(`${counts.dynamicallyOrIndirectlyReferenced} dynamisch/indirekt`);
+          }
+          if (counts.unreferencedOrOrphanCandidate > 0) {
+            startClassificationParts.push(`${counts.unreferencedOrOrphanCandidate} ohne Referenz`);
+          }
+        }
         const indexedSuffix =
-          indexedOnlyCount > 0 ? ` · ${indexedOnlyCount} weitere Dateien per Index klassifiziert` : '';
+          indexedOnlyCount > 0
+            ? ` ${formatConnectedImportNotLoadedSummary(indexedOnlyCount)}${
+                startClassificationParts.length > 0 ? ` (${startClassificationParts.join(', ')})` : ''
+              }`
+            : '';
         const missingSuffix =
           nextWs.missingTargets.length > 0
             ? ` · ${nextWs.missingTargets.length} echt fehlend`
             : ' · 0 fehlend';
         showCanvasDropBanner(
           'success',
-          `Startskript „${entry.filename}“ + ${Math.max(0, nextWs.modules.length - 1)} erreichbare Skripte geladen${indexedSuffix}${missingSuffix}.`
+          `Startskript „${entry.filename}“ + ${Math.max(0, nextWs.modules.length - 1)} erreichbare Skripte vom aktiven Root-Set geladen${missingSuffix}.${indexedSuffix}`
         );
       } finally {
         setIsAutoResolvingFolder(false);
@@ -4757,6 +4810,10 @@ function OfflineStudioApp() {
 
         const inventoryBundle = buildWorkspaceInventory(scriptWorkspace, {
           diagramTitle: diagramTitle || undefined,
+          folderSummary: lastFolderResolveSummary || undefined,
+          genesysTranslation: genesysTranslation || undefined,
+          genesysCompatibilityStubMode,
+          genesysResolvedTargetConfig,
         });
         await yieldMicroTick();
         if (signal.aborted) return { html: null, aborted: true };
@@ -9238,6 +9295,10 @@ function OfflineStudioApp() {
         onClose={() => setIsInventoryModalOpen(false)}
         workspace={scriptWorkspace}
         diagramTitle={diagramTitle || undefined}
+        folderSummary={lastFolderResolveSummary}
+        genesysTranslation={genesysTranslation}
+        genesysCompatibilityStubMode={genesysCompatibilityStubMode}
+        genesysResolvedTargetConfig={genesysResolvedTargetConfig}
         onJumpToScript={(scriptNumber) => {
           handleSwitchCallflowViewLevel({ level: 'detail', scriptNumber });
         }}

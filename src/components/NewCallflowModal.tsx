@@ -33,11 +33,14 @@ import {
 } from '../utils/scriptCallflowParser';
 import {
   CALLFLOW_CHECKLIST_ACCEPT,
+  CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP,
   FolderAutoResolveSummary,
   FolderScriptFileEntry,
   FolderScriptPool,
   autoResolveConnectedScriptsFromFolder,
   extractFilesFromDataTransfer,
+  formatConnectedImportNotLoadedSummary,
+  formatFolderImportModeLabel,
   importCallflowFile,
   indexScriptFolderFiles,
 } from '../utils/callflowFileImporter';
@@ -492,7 +495,7 @@ export const NewCallflowModal: React.FC<NewCallflowModalProps> = ({
                     Einstiegsskript „Main“ (`.s` / Visio) laden oder Skript-Ordner zuweisen
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Ihr zuerst geladenes Startskript wird unabhängig vom Dateinamen fest als <strong className="text-slate-200">Main</strong> geführt (Ebene 1 zeigt die <strong className="text-slate-200">Master-Gesamtkarte</strong> aller Skripte). Bei zugewiesenem Skript-Ordner lädt das Tool automatisch <strong className="text-slate-200">nur die verknüpften Folgeskripte rekursiv</strong> nach.
+                    Ihr zuerst geladenes Startskript wird unabhängig vom Dateinamen fest als <strong className="text-slate-200">Main</strong> geführt (Ebene 1 zeigt die <strong className="text-slate-200">Übersichtskarte der geladenen Skripte</strong>). Im standardmäßigen verbundenen Import lädt das Tool erreichbare Folgeskripte ab dem aktiven Root-Set rekursiv nach und klassifiziert alle übrigen Ordnerdateien separat nach Referenztyp und Erreichbarkeit (für eine Vollanalyse aller Ordnerdateien steht anschließend im Inspector „Alle Skripte analysieren und klassifizieren“ bereit).
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -709,29 +712,73 @@ export const NewCallflowModal: React.FC<NewCallflowModalProps> = ({
                 </div>
               </div>
 
-              {folderResolveSummary && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/25 border border-emerald-500/40 text-xs space-y-1">
-                  <div className="font-semibold text-emerald-300 flex items-center justify-between gap-2">
-                    <span>
-                      ✓ Automatischer Ordner-Abgleich („{folderResolveSummary.folderName}“) abgeschlossen
-                    </span>
-                    <span className="font-mono tabular-nums text-[11px] text-emerald-400">
-                      {folderResolveSummary.totalPoolFiles} Dateien im Ordner geprüft
-                    </span>
+              {folderResolveSummary && (() => {
+                const counts = folderResolveSummary.classificationCounts;
+                const indexedOnlyCount =
+                  counts?.indexedOnlyCount ?? folderResolveSummary.skippedLegacyFilesCount;
+                return (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/25 border border-emerald-500/40 text-xs space-y-2">
+                    <div className="font-semibold text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>
+                          ✓ Automatischer Ordner-Abgleich („{folderResolveSummary.folderName}“) abgeschlossen
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded border border-indigo-500/45 bg-indigo-950/70 text-[10px] font-medium text-indigo-200">
+                          {formatFolderImportModeLabel(folderResolveSummary.mode)}
+                        </span>
+                      </div>
+                      <span className="font-mono tabular-nums text-[11px] text-emerald-400">
+                        {folderResolveSummary.totalPoolFiles} Dateien im Ordner geprüft
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono tabular-nums">
+                      <strong className="text-emerald-300">
+                        {counts?.loadedFromActiveRootSet ?? folderResolveSummary.loadedScriptNumbers.length} vom aktiven Root-Set geladen
+                      </strong>
+                      {indexedOnlyCount > 0 && (
+                        <>
+                          {' '}·{' '}
+                          <span
+                            className="text-indigo-200"
+                            title={CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP}
+                          >
+                            <strong>{indexedOnlyCount}</strong> nicht geladen, aber klassifiziert
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {indexedOnlyCount > 0 && (
+                      <div
+                        className="px-2.5 py-1.5 rounded-lg border border-indigo-500/30 bg-slate-950/65 text-[11px] text-slate-200 leading-relaxed"
+                        title={CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP}
+                      >
+                        {formatConnectedImportNotLoadedSummary(indexedOnlyCount)}
+                      </div>
+                    )}
+                    {counts && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] font-mono tabular-nums text-slate-300">
+                        <span className="text-sky-300">
+                          Ext. Einstieg: {counts.likelyExternalEntry}
+                        </span>
+                        <span className="text-amber-300">
+                          Referenziert (nicht erreichbar): {counts.referencedButNotReachable}
+                        </span>
+                        <span className="text-violet-300">
+                          Dynamisch/Indirekt: {counts.dynamicallyOrIndirectlyReferenced}
+                        </span>
+                        <span className="text-slate-400">
+                          Ohne erkennbare Referenz: {counts.unreferencedOrOrphanCandidate}
+                        </span>
+                        {counts.ambiguousCount > 0 && (
+                          <span className="text-rose-300">
+                            Mehrdeutig: {counts.ambiguousCount}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[11px] text-slate-300 font-mono tabular-nums">
-                    <strong className="text-emerald-300">
-                      {folderResolveSummary.loadedScriptNumbers.length} verknüpfte Folgeskripte (.s)
-                    </strong>{' '}
-                    rekursiv entlang der Telefonschaltung geladen ·{' '}
-                    <span className="text-slate-400">
-                      {folderResolveSummary.classificationCounts
-                        ? `${folderResolveSummary.classificationCounts.indexedOnlyCount} weitere Dateien im aktuellen verbundenen Import nicht geladen (per Metadaten-Index klassifiziert)`
-                        : `${folderResolveSummary.skippedLegacyFilesCount} Dateien im aktuellen verbundenen Import nicht geladen`}
-                    </span>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {errorMsg && (
                 <div className="px-3 py-2 rounded-lg bg-rose-950/50 border border-rose-800/70 text-xs text-rose-300">

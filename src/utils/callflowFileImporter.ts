@@ -31,6 +31,72 @@ export function isSupportedCallflowImportFilename(filename: string): boolean {
 }
 
 /**
+ * Shared explanatory tooltip/help text clarifying that files not loaded in the
+ * default connected import are NOT automatically unused, and remain separately
+ * classified by reference type and reachability.
+ */
+export const CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP =
+  'Nicht geladen bedeutet nicht automatisch unbenutzt: Im connected Import werden standardmäßig nur die vom aktiven Root-Set erreichbaren Skripte als Module geladen. Alle übrigen Ordnerdateien wurden separat nach Referenztyp und Erreichbarkeit klassifiziert (z. B. externer Einstieg, referenziert, dynamisch/indirekt oder ohne erkennbare Referenz). Für eine vollständige Auswertung aller Dateien steht der Modus „Alle Skripte analysieren und klassifizieren“ zur Verfügung.';
+
+/**
+ * Formats the primary user-facing connected-import summary for files that were
+ * not loaded as active modules in the current connected traversal, clarifying
+ * that they are not automatically unused and were classified separately.
+ */
+export function formatConnectedImportNotLoadedSummary(
+  count: number,
+  options?: { moduleVariant?: boolean }
+): string {
+  const safeCount = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+  if (options?.moduleVariant) {
+    if (safeCount === 1) {
+      return '1 Datei wurde im aktuellen connected Import nicht als Modul geladen. Das bedeutet nicht automatisch, dass sie unbenutzt ist — sie wurde separat nach Referenztyp und Erreichbarkeit klassifiziert.';
+    }
+    return `${safeCount} Dateien wurden im aktuellen connected Import nicht als Module geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.`;
+  }
+  if (safeCount === 1) {
+    return '1 Datei ist im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt ist — sie wurde separat nach Referenztyp und Erreichbarkeit klassifiziert.';
+  }
+  return `${safeCount} Dateien sind im aktuellen connected Import nicht geladen. Das bedeutet nicht automatisch, dass sie unbenutzt sind — sie wurden separat nach Referenztyp und Erreichbarkeit klassifiziert.`;
+}
+
+export const FOLDER_REFERENCE_KIND_LABELS: Record<FolderReferenceKind, string> = {
+  static_direct: 'Direkter Aufruf',
+  conditional_static: 'Bedingter Aufruf',
+  dynamic_variable: 'Dynamische Variable',
+  config_or_external: 'Konfigurations- / Nummern-Dispatch',
+  external_entry_hint: 'Externer Einstiegshinweis',
+};
+
+export function formatFolderReferenceKindLabel(kind: FolderReferenceKind): string {
+  return FOLDER_REFERENCE_KIND_LABELS[kind] || kind;
+}
+
+export function formatFolderImportModeLabel(mode?: 'all' | 'connected'): string {
+  return mode === 'all' ? 'Modus: Vollanalyse' : 'Modus: Verbundener Import';
+}
+
+export function formatFolderAmbiguityDetail(entry: {
+  isAmbiguous?: boolean;
+  ambiguousAliases?: string[];
+  ambiguousCandidates?: string[];
+}): string | null {
+  if (!entry.isAmbiguous) return null;
+  const aliases = (entry.ambiguousAliases || []).filter(Boolean);
+  const candidates = (entry.ambiguousCandidates || []).filter(Boolean);
+  if (aliases.length > 0 && candidates.length > 0) {
+    return `Alias-Kollision (${aliases.join(', ')}) mit: ${candidates.join(', ')}`;
+  }
+  if (candidates.length > 0) {
+    return `Konkurrierende Kandidaten: ${candidates.join(', ')}`;
+  }
+  if (aliases.length > 0) {
+    return `Alias-Kollision (${aliases.join(', ')})`;
+  }
+  return 'Mehrdeutige Zuordnung im Ordner-Index';
+}
+
+/**
  * Decodes uploaded Avaya Orchestration Designer (.s) and text script files robustly.
  * Handles UTF-16 LE/BE BOM, UTF-8 (with or without BOM), and falls back to Windows-1252
  * so German umlauts exported from Windows tools remain intact.
@@ -370,6 +436,7 @@ export interface FolderScriptClassificationEntry {
   relativePath: string;
   status: FolderScriptClassificationStatus;
   confidence: FolderClassificationConfidence;
+  confidenceReason: string;
   classificationSource: string;
   isLoaded: boolean;
   analysisDepth: FolderScriptAnalysisDepth;
@@ -380,6 +447,7 @@ export interface FolderScriptClassificationEntry {
   referencedBy: string[];
   referenceKinds: FolderReferenceKind[];
   isAmbiguous: boolean;
+  ambiguousAliases?: string[];
   ambiguousCandidates?: string[];
 }
 
@@ -1651,6 +1719,16 @@ export function classifyFolderScripts(options: {
       metadataIndex.ambiguousAliases.has(a)
     );
     const isAmbiguous = hasAmbiguousIncoming || hasAmbiguousAlias;
+    const ambiguousAliases = isAmbiguous
+      ? Array.from(
+          new Set([
+            ...rec.normalizedAliases.filter((a) => metadataIndex.ambiguousAliases.has(a)),
+            ...incoming
+              .filter((e) => e.isAmbiguous && e.rawTarget)
+              .map((e) => canonicalScriptMatchKey(e.rawTarget) || e.rawTarget),
+          ])
+        ).filter(Boolean)
+      : undefined;
     const ambiguousCandidates = isAmbiguous
       ? Array.from(
           new Set([
@@ -1666,12 +1744,15 @@ export function classifyFolderScripts(options: {
 
     let status: FolderScriptClassificationStatus;
     let confidence: FolderClassificationConfidence;
+    let confidenceReason: string;
     let classificationSource: string;
     let notLoadedReason: string | undefined;
 
     if (isLoaded && (mode === 'connected' || reachableFromActiveRoots.has(rec.canonicalKey))) {
       status = 'loaded_from_active_root_set';
       confidence = 'high';
+      confidenceReason =
+        'Direkt über die aktive Root-Set-Traversierung geladen und vollständig geparst.';
       classificationSource = 'active_root_traversal';
       notLoadedReason = undefined;
     } else if (
@@ -1683,6 +1764,17 @@ export function classifyFolderScripts(options: {
         isConfiguredEntry || rec.entryPointHints.length >= 2 || rec.cdnAliases.length > 0
           ? 'high'
           : 'medium';
+      if (isConfiguredEntry) {
+        confidenceReason = 'Als zusätzliches Einstiegsskript im aktiven Root-Set konfiguriert.';
+      } else if (rec.cdnAliases.length > 0 && rec.entryPointHints.length >= 2) {
+        confidenceReason = `Starke externe Einstiegsmetadaten mit CDN/DNIS erkannt (${rec.entryPointHints.slice(0, 2).join(', ')}).`;
+      } else if (rec.cdnAliases.length > 0) {
+        confidenceReason = `Eindeutige CDN/DNIS-Einstiegsmetadaten erkannt (${rec.cdnAliases.slice(0, 2).join(', ')}).`;
+      } else if (rec.entryPointHints.length >= 2) {
+        confidenceReason = `Mehrere externe Einstiegshinweise erkannt (${rec.entryPointHints.slice(0, 2).join(', ')}).`;
+      } else {
+        confidenceReason = `Einzelner externer Einstiegshinweis ohne CDN/DNIS-Metadaten (${rec.entryPointHints[0] || 'Einstiegssignal'}).`;
+      }
       classificationSource = isConfiguredEntry
         ? 'configured_entry_root'
         : 'folder_metadata_entry_signal';
@@ -1700,12 +1792,27 @@ export function classifyFolderScripts(options: {
         (e) => e.matchedVia === 'exact_basename' && !e.isAmbiguous
       );
       confidence = hasAmbiguousStatic ? 'low' : hasExactStatic ? 'high' : 'medium';
+      if (hasAmbiguousStatic) {
+        const aliasLabel =
+          ambiguousAliases && ambiguousAliases.length > 0
+            ? ` über Alias „${ambiguousAliases.slice(0, 2).join(', ')}“`
+            : '';
+        confidenceReason = `Mehrdeutige Alias-Kollision${aliasLabel} mit ${(ambiguousCandidates || []).slice(0, 3).join(', ') || 'weiteren Kandidaten'} — keine sichere Einzelzuordnung.`;
+      } else if (hasExactStatic) {
+        confidenceReason = `Exakter statischer Basisnamen-Treffer durch ${referencedBy.slice(0, 2).join(', ')}.`;
+      } else {
+        confidenceReason = `Eindeutiger Metadaten-/Alias-Treffer ohne exakten Basisnamen durch ${referencedBy.slice(0, 2).join(', ')}.`;
+      }
       classificationSource = hasAmbiguousStatic
         ? 'ambiguous_alias_collision'
         : 'folder_metadata_static_graph';
       if (!isLoaded) {
+        const aliasPart =
+          ambiguousAliases && ambiguousAliases.length > 0
+            ? ` über „${ambiguousAliases.slice(0, 2).join(', ')}“`
+            : '';
         notLoadedReason = hasAmbiguousStatic
-          ? `Mehrdeutige Alias-Zuordnung (${(ambiguousCandidates || []).slice(0, 3).join(', ')}) — aus Sicherheitsgründen nicht automatisch geladen.`
+          ? `Mehrdeutige Alias-Kollision${aliasPart} (${(ambiguousCandidates || []).slice(0, 3).join(', ')}) bei Referenz aus ${referencedBy.slice(0, 2).join(', ') || 'Ordner-Index'} — aus Sicherheitsgründen nicht automatisch geladen.`
           : `Referenziert durch ${referencedBy.slice(0, 2).join(', ')}, aber im aktuellen verbundenen Import nicht vom aktiven Root-Set erreichbar.`;
       }
     } else if (dynamicOrConfigIncoming.length > 0) {
@@ -1717,24 +1824,42 @@ export function classifyFolderScripts(options: {
       );
       const hasOnlyStem = dynamicOrConfigIncoming.every((e) => e.matchedVia === 'dynamic_stem');
       confidence = hasAmbiguousDyn || hasOnlyStem ? 'low' : hasStrongDyn ? 'medium' : 'medium';
-      if (
-        dynamicOrConfigIncoming.some(
-          (e) => e.kind === 'dynamic_variable' && e.matchedVia === 'exact_basename' && !e.isAmbiguous
-        )
-      ) {
+      const hasExactDynamicVar = dynamicOrConfigIncoming.some(
+        (e) => e.kind === 'dynamic_variable' && e.matchedVia === 'exact_basename' && !e.isAmbiguous
+      );
+      if (hasExactDynamicVar) {
         confidence = 'high';
       }
       const hasDynamicVar = dynamicOrConfigIncoming.some((e) => e.kind === 'dynamic_variable');
       const hasNumericDispatch = dynamicOrConfigIncoming.some((e) => e.isNumericDispatch);
+      const firstDyn = dynamicOrConfigIncoming[0];
+      if (hasExactDynamicVar) {
+        confidenceReason = `Exakter Basisnamen-Treffer aus zugewiesenem Wert der dynamischen Variable „${firstDyn.variableName || firstDyn.rawTarget}“ in ${firstDyn.fromFilename}.`;
+      } else if (hasAmbiguousDyn) {
+        const aliasLabel =
+          ambiguousAliases && ambiguousAliases.length > 0
+            ? ` (${ambiguousAliases.slice(0, 2).join(', ')})`
+            : '';
+        confidenceReason = `Mehrdeutige Alias-Kollision${aliasLabel} bei indirekter Referenz aus ${firstDyn.fromFilename}.`;
+      } else if (hasOnlyStem) {
+        confidenceReason = `Nur heuristischer Variablen-Stamm-Treffer („${firstDyn.variableName || firstDyn.rawTarget}“ in ${firstDyn.fromFilename}) ohne explizites Zielliteral.`;
+      } else if (hasDynamicVar) {
+        confidenceReason = `Indirekter Variablen-/Präfix-Verweis über „${firstDyn.variableName || firstDyn.rawTarget}“ in ${firstDyn.fromFilename} ohne direkte Traversierung.`;
+      } else if (hasNumericDispatch) {
+        confidenceReason = `Numerischer CDN-/Route-Dispatch (${firstDyn.rawTarget}) in ${firstDyn.fromFilename} ohne direkte Traversierung.`;
+      } else {
+        confidenceReason = `Konfigurations- oder Lookup-Referenz in ${firstDyn.fromFilename} ohne direkte Traversierung.`;
+      }
       classificationSource = hasDynamicVar
         ? 'dynamic_variable_dispatch'
         : hasNumericDispatch
         ? 'numeric_cdn_route_dispatch'
         : 'config_or_external_route_hint';
       if (!isLoaded) {
-        const firstDyn = dynamicOrConfigIncoming[0];
         if (hasDynamicVar && firstDyn.variableName) {
-          notLoadedReason = `Indirekt über dynamische Variable „${firstDyn.variableName}“ in ${firstDyn.fromFilename} referenziert (im statischen verbundenen Import nicht automatisch geladen).`;
+          notLoadedReason = hasOnlyStem
+            ? `Heuristischer Stamm-Treffer über dynamische Variable „${firstDyn.variableName}“ in ${firstDyn.fromFilename} (im statischen verbundenen Import nicht automatisch geladen).`
+            : `Indirekt über dynamische Variable „${firstDyn.variableName}“ in ${firstDyn.fromFilename} referenziert (im statischen verbundenen Import nicht automatisch geladen).`;
         } else if (hasNumericDispatch) {
           notLoadedReason = `Über numerisches Routing / CDN-Dispatch (${firstDyn.rawTarget}) in ${firstDyn.fromFilename} referenziert.`;
         } else {
@@ -1744,6 +1869,7 @@ export function classifyFolderScripts(options: {
     } else if (isConfiguredEntry || rec.isStrongExternalEntry) {
       status = 'likely_external_entry';
       confidence = 'medium';
+      confidenceReason = `Externer Einstiegshinweis ohne CDN/DNIS-Metadaten (${rec.entryPointHints[0] || 'Einstiegssignal'}).`;
       classificationSource = 'folder_metadata_entry_signal';
       notLoadedReason = isLoaded
         ? undefined
@@ -1751,6 +1877,9 @@ export function classifyFolderScripts(options: {
     } else {
       status = 'unreferenced_or_orphan_candidate';
       confidence = anyLoadedHasUnresolvedDynamic ? 'low' : 'medium';
+      confidenceReason = anyLoadedHasUnresolvedDynamic
+        ? 'Unaufgelöster dynamischer Aufruf an anderer Stelle im Workspace — eine Laufzeit-Aufrufbarkeit ist nicht ausgeschlossen.'
+        : 'Im Ordner-Index keine statische, dynamische, Konfigurations- oder Einstiegsreferenz erkannt; externe Einstiege außerhalb des Ordners bleiben möglich.';
       classificationSource = 'folder_metadata_no_incoming_reference';
       notLoadedReason = isLoaded
         ? undefined
@@ -1764,6 +1893,7 @@ export function classifyFolderScripts(options: {
       relativePath: rec.relativePath,
       status,
       confidence,
+      confidenceReason,
       classificationSource,
       isLoaded,
       analysisDepth,
@@ -1774,6 +1904,7 @@ export function classifyFolderScripts(options: {
       referencedBy,
       referenceKinds,
       isAmbiguous,
+      ambiguousAliases: ambiguousAliases && ambiguousAliases.length > 0 ? ambiguousAliases : undefined,
       ambiguousCandidates: ambiguousCandidates && ambiguousCandidates.length > 0 ? ambiguousCandidates : undefined,
     };
 

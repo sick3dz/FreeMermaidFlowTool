@@ -63,11 +63,16 @@ import {
 } from '../utils/scriptCallflowParser';
 import {
   CALLFLOW_CHECKLIST_ACCEPT,
+  CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP,
   FolderAutoResolveSummary,
   FolderScriptClassificationEntry,
   FolderScriptClassificationStatus,
   FolderScriptFileEntry,
   FolderScriptPool,
+  formatConnectedImportNotLoadedSummary,
+  formatFolderAmbiguityDetail,
+  formatFolderImportModeLabel,
+  formatFolderReferenceKindLabel,
 } from '../utils/callflowFileImporter';
 
 const CLASSIFICATION_STATUS_META: Record<
@@ -282,6 +287,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
   const [classificationFilter, setClassificationFilter] = useState<
     'all' | FolderScriptClassificationStatus
   >('all');
+  const [expandedClassificationKey, setExpandedClassificationKey] = useState<string | null>(null);
   const [checklistDraftText, setChecklistDraftText] = useState('');
   const [checklistFeedback, setChecklistFeedback] = useState<string | null>(null);
   const [isEditingCompletedItem, setIsEditingCompletedItem] = useState(false);
@@ -309,6 +315,12 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
       setGuidedStep(2);
     }
   }, [scriptWorkspace.modules.length]);
+
+  // Reset active classification filter & expanded row when switching between connected import and full-folder mode
+  useEffect(() => {
+    setClassificationFilter('all');
+    setExpandedClassificationKey(null);
+  }, [lastFolderResolveSummary?.mode, lastFolderResolveSummary?.folderName]);
 
   useEffect(() => {
     setChecklistFilter('all');
@@ -2957,18 +2969,36 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
           {/* Folder Assignment: Connected Script Graph (Default) + Explicit Full-Folder Classification */}
           {onAssignFolderAndAutoResolve && (
             <div className="p-2.5 rounded-lg bg-slate-900/90 border border-indigo-500/40 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-indigo-200 flex items-center gap-1.5">
-                    <FolderSearch className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                    <span className="truncate">
-                      {assignedFolderPool
-                        ? `Ordner „${assignedFolderPool.folderName}“ (${assignedFolderPool.totalFilesScanned} Dateien)`
-                        : 'Verbundener Skriptgraph ab Startskript (.s)'}
-                    </span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="text-[11px] font-semibold text-indigo-200 flex items-center gap-1.5 min-w-0">
+                      <FolderSearch className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span className="truncate">
+                        {assignedFolderPool
+                          ? `Ordner „${assignedFolderPool.folderName}“ (${assignedFolderPool.totalFilesScanned} Dateien)`
+                          : 'Verbundener Skriptgraph ab Startskript (.s)'}
+                      </span>
+                    </div>
+                    {(assignedFolderPool || lastFolderResolveSummary) && (
+                      <span
+                        title={
+                          lastFolderResolveSummary?.mode === 'all'
+                            ? 'Alle unterstützten Ordnerdateien wurden geladen, geparst und nach Erreichbarkeit ab dem aktiven Root-Set klassifiziert.'
+                            : CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold whitespace-nowrap ${
+                          lastFolderResolveSummary?.mode === 'all'
+                            ? 'bg-sky-950/70 border-sky-500/45 text-sky-200'
+                            : 'bg-indigo-950/70 border-indigo-500/45 text-indigo-200'
+                        }`}
+                      >
+                        {formatFolderImportModeLabel(lastFolderResolveSummary?.mode)}
+                      </span>
+                    )}
                   </div>
-                  <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
-                    Lädt standardmäßig erreichbare <code className="font-mono text-slate-300">.s</code>-Skripte ab dem aktiven Root-Set und klassifiziert alle übrigen Ordner-Dateien per Metadaten-Index.
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    Standardmäßig lädt der verbundene Import erreichbare <code className="font-mono text-slate-300">.s</code>-Skripte ab dem aktiven Root-Set und klassifiziert alle übrigen Ordner-Dateien separat nach Referenztyp und Erreichbarkeit.
                   </p>
                 </div>
               </div>
@@ -3031,36 +3061,47 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
 
               {lastFolderResolveSummary && !isAutoResolvingFolder && (() => {
                 const counts = lastFolderResolveSummary.classificationCounts;
+                const indexedOnlyCount =
+                  counts?.indexedOnlyCount ?? reconcileUnusedFolderEntries.length;
                 return (
-                  <div className="px-2.5 py-2 rounded bg-emerald-950/35 border border-emerald-500/35 text-[10px] font-mono tabular-nums text-emerald-200 space-y-1">
+                  <div className="px-2.5 py-2 rounded-md bg-emerald-950/30 border border-emerald-500/35 text-[10px] font-mono tabular-nums text-emerald-200 space-y-2">
                     {lastFolderResolveSummary.mode === 'all' ? (
-                      <div>
-                        ✓ <strong>{scriptWorkspace.modules.length}</strong> Skripte vollständig geladen &amp; klassifiziert
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>
+                          ✓ <strong>{scriptWorkspace.modules.length}</strong> Skripte vollständig geladen &amp; klassifiziert
+                        </span>
                         {reconcileMissingItems.length > 0 ? (
                           <span className="text-rose-300">
-                            {' '}· <strong>{reconcileMissingItems.length}</strong> echt fehlend
+                            · <strong>{reconcileMissingItems.length}</strong> echt fehlend
                           </span>
                         ) : (
-                          <span className="text-emerald-300"> · 0 fehlend</span>
+                          <span className="text-emerald-300">· 0 fehlend</span>
                         )}
                       </div>
                     ) : (
-                      <div>
-                        ✓ <strong>{counts?.loadedFromActiveRootSet ?? scriptWorkspace.modules.length}</strong> Vom aktiven Root-Set geladen
-                        {reconcileMissingItems.length > 0 && (
-                          <span className="text-rose-300">
-                            {' '}· <strong>{reconcileMissingItems.length}</strong> fehlend
+                      <>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>
+                            ✓ <strong>{counts?.loadedFromActiveRootSet ?? scriptWorkspace.modules.length}</strong> Vom aktiven Root-Set geladen
                           </span>
+                          {reconcileMissingItems.length > 0 && (
+                            <span className="text-rose-300">
+                              · <strong>{reconcileMissingItems.length}</strong> fehlend
+                            </span>
+                          )}
+                        </div>
+                        {indexedOnlyCount > 0 && (
+                          <div
+                            className="px-2 py-1.5 rounded border border-indigo-500/30 bg-slate-950/65 text-[10px] font-sans leading-relaxed text-slate-200"
+                            title={CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP}
+                          >
+                            {formatConnectedImportNotLoadedSummary(indexedOnlyCount)}
+                          </div>
                         )}
-                      </div>
+                      </>
                     )}
-                    {counts ? (
-                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[9.5px] text-slate-300">
-                        {counts.indexedOnlyCount > 0 && (
-                          <span className="text-slate-400">
-                            Im aktuellen verbundenen Import nicht geladen: {counts.indexedOnlyCount} / {counts.totalFiles}
-                          </span>
-                        )}
+                    {counts && (
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[9.5px] text-slate-300 pt-0.5 border-t border-slate-800/70">
                         <span className="text-sky-300">
                           Ext. Einstieg: {counts.likelyExternalEntry}
                         </span>
@@ -3073,11 +3114,11 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                         <span className="text-slate-400">
                           Ohne erkennbare Referenz: {counts.unreferencedOrOrphanCandidate}
                         </span>
-                      </div>
-                    ) : (
-                      <div className="text-slate-400">
-                        {reconcileUnusedFolderEntries.length} von{' '}
-                        {lastFolderResolveSummary.totalPoolFiles} Dateien im aktuellen verbundenen Import nicht geladen
+                        {counts.ambiguousCount > 0 && (
+                          <span className="text-rose-300">
+                            Mehrdeutig: {counts.ambiguousCount}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -3242,8 +3283,21 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                   <div className="rounded-lg border border-slate-800 bg-slate-900/75 p-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-[11px] font-semibold text-slate-200">
-                          Master ↔ Import Abgleich
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-200">
+                            Master ↔ Import Abgleich
+                          </span>
+                          {(assignedFolderPool || lastFolderResolveSummary) && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${
+                                lastFolderResolveSummary?.mode === 'all'
+                                  ? 'bg-sky-950/65 border-sky-500/40 text-sky-200'
+                                  : 'bg-indigo-950/65 border-indigo-500/40 text-indigo-200'
+                              }`}
+                            >
+                              {formatFolderImportModeLabel(lastFolderResolveSummary?.mode)}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           Regel: Name im Skript (Leerzeichen → <code className="font-mono text-slate-300">_</code>) = Dateiname · Avaya/FlixCheck/Oracle/Queuing = Wegweiser
@@ -3292,81 +3346,97 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                         </div>
                       )}
 
-                    <div className="grid grid-cols-4 gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReconcileTab((prev) => (prev === 'found' ? 'none' : 'found'))
-                        }
-                        className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
-                          reconcileTab === 'found'
-                            ? 'bg-emerald-950/55 border-emerald-400/70'
-                            : 'bg-slate-950/70 border-slate-800 hover:border-emerald-500/40'
-                        }`}
-                      >
-                        <div className="text-[9.5px] text-slate-400 truncate">Gefunden</div>
-                        <div className="text-xs font-mono font-semibold tabular-nums text-emerald-400">
-                          {reconcileFoundItems.length}
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReconcileTab((prev) => (prev === 'missing' ? 'none' : 'missing'))
-                        }
-                        className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
-                          reconcileTab === 'missing'
-                            ? 'bg-rose-950/55 border-rose-400/70'
-                            : reconcileMissingItems.length > 0
-                            ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-400/60'
-                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="text-[9.5px] text-slate-400 truncate">Fehlend</div>
-                        <div
-                          className={`text-xs font-mono font-semibold tabular-nums ${
-                            reconcileMissingItems.length > 0 ? 'text-rose-300' : 'text-emerald-400'
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReconcileTab((prev) => (prev === 'found' ? 'none' : 'found'))
+                          }
+                          className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                            reconcileTab === 'found'
+                              ? 'bg-emerald-950/55 border-emerald-400/70'
+                              : 'bg-slate-950/70 border-slate-800 hover:border-emerald-500/40'
                           }`}
                         >
-                          {reconcileMissingItems.length}
-                        </div>
-                      </button>
+                          <div className="text-[9.5px] text-slate-400 truncate">Gefunden</div>
+                          <div className="text-xs font-mono font-semibold tabular-nums text-emerald-400">
+                            {reconcileFoundItems.length}
+                          </div>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReconcileTab((prev) => (prev === 'waypoints' ? 'none' : 'waypoints'))
-                        }
-                        className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
-                          reconcileTab === 'waypoints'
-                            ? 'bg-sky-950/55 border-sky-400/70'
-                            : reconcileWaypointItems.length > 0
-                            ? 'bg-sky-950/20 border-sky-500/35 hover:border-sky-400/60'
-                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="text-[9.5px] text-slate-400 truncate">Wegweiser</div>
-                        <div className="text-xs font-mono font-semibold tabular-nums text-sky-300">
-                          {reconcileWaypointItems.length}
-                        </div>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReconcileTab((prev) => (prev === 'missing' ? 'none' : 'missing'))
+                          }
+                          className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                            reconcileTab === 'missing'
+                              ? 'bg-rose-950/55 border-rose-400/70'
+                              : reconcileMissingItems.length > 0
+                              ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-400/60'
+                              : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[9.5px] text-slate-400 truncate">Fehlend</div>
+                          <div
+                            className={`text-xs font-mono font-semibold tabular-nums ${
+                              reconcileMissingItems.length > 0 ? 'text-rose-300' : 'text-emerald-400'
+                            }`}
+                          >
+                            {reconcileMissingItems.length}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReconcileTab((prev) => (prev === 'waypoints' ? 'none' : 'waypoints'))
+                          }
+                          className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                            reconcileTab === 'waypoints'
+                              ? 'bg-sky-950/55 border-sky-400/70'
+                              : reconcileWaypointItems.length > 0
+                              ? 'bg-sky-950/20 border-sky-500/35 hover:border-sky-400/60'
+                              : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[9.5px] text-slate-400 truncate">Wegweiser</div>
+                          <div className="text-xs font-mono font-semibold tabular-nums text-sky-300">
+                            {reconcileWaypointItems.length}
+                          </div>
+                        </button>
+                      </div>
 
                       <button
                         type="button"
                         onClick={() =>
                           setReconcileTab((prev) => (prev === 'unused' ? 'none' : 'unused'))
                         }
-                        className={`p-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                        title={
+                          lastFolderResolveSummary?.mode === 'all'
+                            ? 'Alle vollständig geladenen Ordner-Skripte außerhalb des aktiven Root-Sets mit Klassifikation, Konfidenz-Begründung und Evidenz'
+                            : CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP
+                        }
+                        className={`w-full px-2 py-1.5 rounded-md border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           reconcileTab === 'unused'
                             ? 'bg-indigo-950/55 border-indigo-400/70'
-                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                            : 'bg-slate-950/70 border-slate-800 hover:border-indigo-500/45'
                         }`}
                       >
-                        <div className="text-[9.5px] text-slate-400 truncate">
-                          {lastFolderResolveSummary?.mode === 'all' ? 'Klassifikation' : 'Nicht geladen'}
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium text-slate-200 leading-tight">
+                            {lastFolderResolveSummary?.mode === 'all'
+                              ? 'Vollständig klassifiziert'
+                              : 'Nicht geladen, aber klassifiziert'}
+                          </div>
+                          <div className="text-[9px] text-slate-400 leading-tight mt-0.5">
+                            {lastFolderResolveSummary?.mode === 'all'
+                              ? 'Alle Skripte außerhalb des aktiven Root-Sets (geladen & klassifiziert)'
+                              : 'Separat nach Referenztyp & Erreichbarkeit geprüft · Details öffnen'}
+                          </div>
                         </div>
-                        <div className="text-xs font-mono font-semibold tabular-nums text-slate-300">
+                        <div className="text-xs font-mono font-semibold tabular-nums text-indigo-200 shrink-0">
                           {lastFolderResolveSummary?.mode === 'all'
                             ? reconcileStandaloneModules.length
                             : assignedFolderPool || lastFolderResolveSummary
@@ -3586,76 +3656,228 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                         )}
 
                         {reconcileTab === 'unused' && (
-                          <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
+                          <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                             {lastFolderResolveSummary?.mode === 'all' ? (
                               reconcileStandaloneModules.length === 0 ? (
                                 <div className="text-[11px] text-emerald-300 py-1.5 text-center">
-                                  Alle geladenen .s-Skripte sind direkt oder indirekt verknüpft.
+                                  Alle geladenen .s-Skripte sind direkt oder indirekt über das aktive Root-Set verknüpft.
                                 </div>
-                              ) : (
-                                <>
-                                  {reconcileStandaloneModules
-                                    .filter((it) => {
-                                      if (
-                                        classificationFilter !== 'all' &&
-                                        it.classification?.status !== classificationFilter
-                                      ) {
-                                        return false;
-                                      }
-                                      const q = reconcileSearch.trim().toLowerCase();
-                                      if (!q) return true;
-                                      return (
-                                        it.scriptNumber.toLowerCase().includes(q) ||
-                                        it.filename.toLowerCase().includes(q)
-                                      );
-                                    })
-                                    .slice(0, 120)
-                                    .map((it) => {
-                                      const statusMeta = it.classification
-                                        ? CLASSIFICATION_STATUS_META[it.classification.status]
-                                        : null;
-                                      return (
-                                        <button
-                                          key={`rec-standalone-${it.scriptNumber}`}
-                                          type="button"
-                                          onClick={() =>
-                                            jumpToScriptInInspector(it.scriptNumber, true, true)
-                                          }
-                                          className="w-full text-left px-2 py-1.5 rounded bg-slate-950/75 hover:bg-slate-900 border border-slate-800/90 flex items-start justify-between gap-2 cursor-pointer"
-                                        >
-                                          <div className="min-w-0 space-y-0.5">
-                                            <div className="text-[11px] font-mono text-indigo-200 truncate">
-                                              {it.scriptNumber}
-                                            </div>
-                                            <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                                              {it.filename} · geladen (vollständig analysiert)
-                                            </div>
-                                            {statusMeta && it.classification && (
-                                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                                <span
-                                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
+                              ) : (() => {
+                                const filteredStandalone = reconcileStandaloneModules.filter((it) => {
+                                  if (
+                                    classificationFilter !== 'all' &&
+                                    it.classification?.status !== classificationFilter
+                                  ) {
+                                    return false;
+                                  }
+                                  const q = reconcileSearch.trim().toLowerCase();
+                                  if (!q) return true;
+                                  return (
+                                    it.scriptNumber.toLowerCase().includes(q) ||
+                                    it.filename.toLowerCase().includes(q) ||
+                                    (it.classification?.confidenceReason || '').toLowerCase().includes(q)
+                                  );
+                                });
+                                return (
+                                  <>
+                                    {lastFolderResolveSummary?.classificationCounts && (
+                                      <div className="flex flex-wrap items-center gap-1 pb-1">
+                                        {(
+                                          [
+                                            { key: 'all' as const, label: `Alle (${reconcileStandaloneModules.length})` },
+                                            {
+                                              key: 'likely_external_entry' as const,
+                                              label: `Ext. Einstieg (${lastFolderResolveSummary.classificationCounts.likelyExternalEntry})`,
+                                            },
+                                            {
+                                              key: 'referenced_but_not_reachable_from_active_root_set' as const,
+                                              label: `Referenziert (${lastFolderResolveSummary.classificationCounts.referencedButNotReachable})`,
+                                            },
+                                            {
+                                              key: 'dynamically_or_indirectly_referenced' as const,
+                                              label: `Dynamisch (${lastFolderResolveSummary.classificationCounts.dynamicallyOrIndirectlyReferenced})`,
+                                            },
+                                            {
+                                              key: 'unreferenced_or_orphan_candidate' as const,
+                                              label: `Ohne Ref. (${lastFolderResolveSummary.classificationCounts.unreferencedOrOrphanCandidate})`,
+                                            },
+                                          ] as const
+                                        ).map((opt) => (
+                                          <button
+                                            key={opt.key}
+                                            type="button"
+                                            onClick={() => setClassificationFilter(opt.key)}
+                                            className={`px-1.5 py-0.5 rounded border text-[9.5px] transition-colors cursor-pointer ${
+                                              classificationFilter === opt.key
+                                                ? 'bg-sky-900/70 border-sky-400/60 text-sky-100'
+                                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                                            }`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        ))}
+                                        {classificationFilter !== 'all' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setClassificationFilter('all')}
+                                            className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[9.5px] text-slate-200 cursor-pointer"
+                                          >
+                                            Filter zurücksetzen
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                    {filteredStandalone.length === 0 ? (
+                                      <div className="px-2 py-2 rounded border border-slate-800 bg-slate-950/60 text-[10px] text-slate-400 text-center space-y-1.5">
+                                        <div>Keine Skripte für den aktiven Filter gefunden.</div>
+                                        {classificationFilter !== 'all' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setClassificationFilter('all')}
+                                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                          >
+                                            Filter zurücksetzen
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      filteredStandalone.slice(0, 120).map((it) => {
+                                        const cls = it.classification;
+                                        const statusMeta = cls
+                                          ? CLASSIFICATION_STATUS_META[cls.status]
+                                          : null;
+                                        const rowKey = `all:${it.scriptNumber}`;
+                                        const isExpanded = expandedClassificationKey === rowKey;
+                                        const ambiguityDetail = cls
+                                          ? formatFolderAmbiguityDetail(cls)
+                                          : null;
+                                        return (
+                                          <div
+                                            key={`rec-standalone-${it.scriptNumber}`}
+                                            className="px-2 py-1.5 rounded bg-slate-950/75 border border-slate-800/90 space-y-1"
+                                          >
+                                            <div className="flex items-start justify-between gap-2">
+                                              <div className="min-w-0 space-y-0.5">
+                                                <div className="text-[11px] font-mono text-indigo-200 truncate">
+                                                  {it.scriptNumber}
+                                                </div>
+                                                <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                                                  {it.filename} · geladen (vollständig analysiert)
+                                                </div>
+                                                {statusMeta && cls && (
+                                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                                    <span
+                                                      className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
+                                                    >
+                                                      {statusMeta.label}
+                                                    </span>
+                                                    <span
+                                                      title={cls.confidenceReason}
+                                                      className="px-1 py-0.5 rounded border border-slate-800 bg-slate-900/80 text-[9px] text-slate-300 cursor-help"
+                                                    >
+                                                      {CONFIDENCE_LABELS[cls.confidence]}
+                                                    </span>
+                                                    {cls.isAmbiguous && (
+                                                      <span
+                                                        title={ambiguityDetail || 'Mehrdeutige Zuordnung'}
+                                                        className="px-1 py-0.5 rounded border border-rose-500/40 bg-rose-950/50 text-[9px] text-rose-200 cursor-help"
+                                                      >
+                                                        Mehrdeutig
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                )}
+                                                {ambiguityDetail && (
+                                                  <div className="text-[9.5px] text-rose-300/95 leading-snug">
+                                                    {ambiguityDetail}
+                                                  </div>
+                                                )}
+                                              </div>
+                                              <div className="flex items-center gap-1 shrink-0">
+                                                {cls && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setExpandedClassificationKey((prev) =>
+                                                        prev === rowKey ? null : rowKey
+                                                      )
+                                                    }
+                                                    className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-slate-300 cursor-pointer"
+                                                  >
+                                                    {isExpanded ? 'Weniger ▴' : 'Evidenz ▾'}
+                                                  </button>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    jumpToScriptInInspector(it.scriptNumber, true, true)
+                                                  }
+                                                  className="px-1.5 py-0.5 rounded bg-indigo-950/70 hover:bg-indigo-900/80 border border-indigo-500/40 text-[10px] text-indigo-200 cursor-pointer"
                                                 >
-                                                  {statusMeta.label}
-                                                </span>
-                                                <span className="text-[9px] text-slate-500">
-                                                  {CONFIDENCE_LABELS[it.classification.confidence]}
-                                                </span>
+                                                  Öffnen →
+                                                </button>
+                                              </div>
+                                            </div>
+                                            {isExpanded && cls && (
+                                              <div className="pt-1.5 mt-1 border-t border-slate-800/80 space-y-1 text-[9.5px] text-slate-300 leading-snug">
+                                                <div>
+                                                  <span className="text-slate-400 font-medium">Konfidenz-Begründung: </span>
+                                                  <span>{cls.confidenceReason}</span>
+                                                </div>
+                                                <div>
+                                                  <span className="text-slate-400 font-medium">Referenzarten: </span>
+                                                  <span>
+                                                    {cls.referenceKinds.length > 0
+                                                      ? cls.referenceKinds
+                                                          .map((k) => formatFolderReferenceKindLabel(k))
+                                                          .join(', ')
+                                                      : 'Keine im Ordner-Index erkannt'}
+                                                  </span>
+                                                </div>
+                                                {cls.referencedBy.length > 0 && (
+                                                  <div>
+                                                    <span className="text-slate-400 font-medium">Referenziert von: </span>
+                                                    <span className="font-mono text-slate-200">
+                                                      {cls.referencedBy.join(', ')}
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {cls.entryPointHints.length > 0 && (
+                                                  <div>
+                                                    <span className="text-slate-400 font-medium">Einstiegshinweise: </span>
+                                                    <span className="text-sky-200">
+                                                      {cls.entryPointHints.join(', ')}
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {(cls.aliases.length > 0 || cls.cdnAliases.length > 0) && (
+                                                  <div>
+                                                    <span className="text-slate-400 font-medium">Aliase / CDN: </span>
+                                                    <span className="font-mono text-slate-200">
+                                                      {[...cls.aliases, ...cls.cdnAliases.map((c) => `CDN ${c}`)].join(', ')}
+                                                    </span>
+                                                  </div>
+                                                )}
+                                                {ambiguityDetail && (
+                                                  <div className="text-rose-200">
+                                                    <span className="font-medium">Mehrdeutigkeit: </span>
+                                                    <span>{ambiguityDetail}</span>
+                                                  </div>
+                                                )}
                                               </div>
                                             )}
                                           </div>
-                                          <span className="text-[10px] text-indigo-300 shrink-0">
-                                            Öffnen →
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
-                                  {reconcileStandaloneModules.length > 120 && (
-                                    <div className="text-[10px] text-slate-500 text-center pt-0.5">
-                                      Zeige erste 120 von {reconcileStandaloneModules.length} – bitte Suchfilter nutzen.
-                                    </div>
-                                  )}
-                                </>
-                              )
+                                        );
+                                      })
+                                    )}
+                                    {filteredStandalone.length > 120 && (
+                                      <div className="text-[10px] text-slate-500 text-center pt-0.5">
+                                        Zeige erste 120 von {filteredStandalone.length} – bitte Suchfilter nutzen.
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()
                             ) : !assignedFolderPool && !lastFolderResolveSummary ? (
                               <div className="text-[11px] text-slate-400 py-1.5 text-center">
                                 Weisen Sie oben einen Skript-Ordner zu, um den Ordner-Index und die Klassifikation anzuzeigen.
@@ -3664,127 +3886,241 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
                               <div className="text-[11px] text-emerald-300 py-1.5 text-center">
                                 Alle Dateien im Ordner sind vom aktiven Root-Set geladen.
                               </div>
-                            ) : (
-                              <>
-                                {lastFolderResolveSummary?.classificationCounts && (
-                                  <div className="flex flex-wrap gap-1 pb-1">
-                                    {(
-                                      [
-                                        { key: 'all' as const, label: `Alle (${reconcileUnusedFolderEntries.length})` },
-                                        {
-                                          key: 'likely_external_entry' as const,
-                                          label: `Ext. Einstieg (${lastFolderResolveSummary.classificationCounts.likelyExternalEntry})`,
-                                        },
-                                        {
-                                          key: 'referenced_but_not_reachable_from_active_root_set' as const,
-                                          label: `Referenziert (${lastFolderResolveSummary.classificationCounts.referencedButNotReachable})`,
-                                        },
-                                        {
-                                          key: 'dynamically_or_indirectly_referenced' as const,
-                                          label: `Dynamisch (${lastFolderResolveSummary.classificationCounts.dynamicallyOrIndirectlyReferenced})`,
-                                        },
-                                        {
-                                          key: 'unreferenced_or_orphan_candidate' as const,
-                                          label: `Ohne Ref. (${lastFolderResolveSummary.classificationCounts.unreferencedOrOrphanCandidate})`,
-                                        },
-                                      ] as const
-                                    ).map((opt) => (
-                                      <button
-                                        key={opt.key}
-                                        type="button"
-                                        onClick={() => setClassificationFilter(opt.key)}
-                                        className={`px-1.5 py-0.5 rounded border text-[9.5px] transition-colors cursor-pointer ${
-                                          classificationFilter === opt.key
-                                            ? 'bg-indigo-900/70 border-indigo-400/60 text-indigo-100'
-                                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                                        }`}
-                                      >
-                                        {opt.label}
-                                      </button>
-                                    ))}
+                            ) : (() => {
+                              const filteredUnused = reconcileUnusedFolderEntries.filter((it) => {
+                                if (
+                                  classificationFilter !== 'all' &&
+                                  it.classification?.status !== classificationFilter
+                                ) {
+                                  return false;
+                                }
+                                const q = reconcileSearch.trim().toLowerCase();
+                                if (!q) return true;
+                                return (
+                                  it.filename.toLowerCase().includes(q) ||
+                                  it.relativePath.toLowerCase().includes(q) ||
+                                  (it.classification?.notLoadedReason || '').toLowerCase().includes(q) ||
+                                  (it.classification?.confidenceReason || '').toLowerCase().includes(q) ||
+                                  (it.classification?.referencedBy || []).some((r) =>
+                                    r.toLowerCase().includes(q)
+                                  )
+                                );
+                              });
+                              return (
+                                <>
+                                  <div
+                                    className="px-2 py-1.5 rounded border border-indigo-500/35 bg-indigo-950/30 text-[10px] leading-relaxed text-slate-200"
+                                    title={CONNECTED_IMPORT_CLASSIFICATION_TOOLTIP}
+                                  >
+                                    {formatConnectedImportNotLoadedSummary(reconcileUnusedFolderEntries.length)}
                                   </div>
-                                )}
-                                {reconcileUnusedFolderEntries
-                                  .filter((it) => {
-                                    if (
-                                      classificationFilter !== 'all' &&
-                                      it.classification?.status !== classificationFilter
-                                    ) {
-                                      return false;
-                                    }
-                                    const q = reconcileSearch.trim().toLowerCase();
-                                    if (!q) return true;
-                                    return (
-                                      it.filename.toLowerCase().includes(q) ||
-                                      it.relativePath.toLowerCase().includes(q) ||
-                                      (it.classification?.notLoadedReason || '').toLowerCase().includes(q)
-                                    );
-                                  })
-                                  .slice(0, 120)
-                                  .map((it) => {
-                                    const cls = it.classification;
-                                    const statusMeta = cls
-                                      ? CLASSIFICATION_STATUS_META[cls.status]
-                                      : null;
-                                    return (
-                                      <div
-                                        key={`rec-unused-${it.relativePath}`}
-                                        className="px-2 py-1.5 rounded bg-slate-950/75 border border-slate-800/90 flex items-start justify-between gap-2"
-                                      >
-                                        <div className="min-w-0 space-y-0.5">
-                                          <div className="text-[11px] font-mono text-slate-200 truncate">
-                                            {it.filename}
-                                          </div>
-                                          {it.relativePath !== it.filename && (
-                                            <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                                              {it.relativePath}
+                                  {lastFolderResolveSummary?.classificationCounts && (
+                                    <div className="flex flex-wrap items-center gap-1 pb-1">
+                                      {(
+                                        [
+                                          { key: 'all' as const, label: `Alle (${reconcileUnusedFolderEntries.length})` },
+                                          {
+                                            key: 'likely_external_entry' as const,
+                                            label: `Ext. Einstieg (${lastFolderResolveSummary.classificationCounts.likelyExternalEntry})`,
+                                          },
+                                          {
+                                            key: 'referenced_but_not_reachable_from_active_root_set' as const,
+                                            label: `Referenziert (${lastFolderResolveSummary.classificationCounts.referencedButNotReachable})`,
+                                          },
+                                          {
+                                            key: 'dynamically_or_indirectly_referenced' as const,
+                                            label: `Dynamisch (${lastFolderResolveSummary.classificationCounts.dynamicallyOrIndirectlyReferenced})`,
+                                          },
+                                          {
+                                            key: 'unreferenced_or_orphan_candidate' as const,
+                                            label: `Ohne Ref. (${lastFolderResolveSummary.classificationCounts.unreferencedOrOrphanCandidate})`,
+                                          },
+                                        ] as const
+                                      ).map((opt) => (
+                                        <button
+                                          key={opt.key}
+                                          type="button"
+                                          onClick={() => setClassificationFilter(opt.key)}
+                                          className={`px-1.5 py-0.5 rounded border text-[9.5px] transition-colors cursor-pointer ${
+                                            classificationFilter === opt.key
+                                              ? 'bg-indigo-900/70 border-indigo-400/60 text-indigo-100'
+                                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      ))}
+                                      {classificationFilter !== 'all' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setClassificationFilter('all')}
+                                          className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[9.5px] text-slate-200 cursor-pointer"
+                                        >
+                                          Filter zurücksetzen
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                  {filteredUnused.length === 0 ? (
+                                    <div className="px-2 py-2 rounded border border-slate-800 bg-slate-950/60 text-[10px] text-slate-400 text-center space-y-1.5">
+                                      <div>Keine klassifizierten Dateien für den aktiven Filter gefunden.</div>
+                                      {classificationFilter !== 'all' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setClassificationFilter('all')}
+                                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                        >
+                                          Filter zurücksetzen
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    filteredUnused.slice(0, 120).map((it) => {
+                                      const cls = it.classification;
+                                      const statusMeta = cls
+                                        ? CLASSIFICATION_STATUS_META[cls.status]
+                                        : null;
+                                      const rowKey = `conn:${it.relativePath}`;
+                                      const isExpanded = expandedClassificationKey === rowKey;
+                                      const ambiguityDetail = cls
+                                        ? formatFolderAmbiguityDetail(cls)
+                                        : null;
+                                      return (
+                                        <div
+                                          key={`rec-unused-${it.relativePath}`}
+                                          className="px-2 py-1.5 rounded bg-slate-950/75 border border-slate-800/90 space-y-1"
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0 space-y-0.5">
+                                              <div className="text-[11px] font-mono text-slate-200 truncate">
+                                                {it.filename}
+                                              </div>
+                                              {it.relativePath !== it.filename && (
+                                                <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                                                  {it.relativePath}
+                                                </div>
+                                              )}
+                                              {cls && statusMeta && (
+                                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                                  <span
+                                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
+                                                  >
+                                                    {statusMeta.label}
+                                                  </span>
+                                                  <span
+                                                    title={cls.confidenceReason}
+                                                    className="px-1 py-0.5 rounded border border-slate-800 bg-slate-900/80 text-[9px] text-slate-300 cursor-help"
+                                                  >
+                                                    {CONFIDENCE_LABELS[cls.confidence]}
+                                                  </span>
+                                                  {cls.isAmbiguous && (
+                                                    <span
+                                                      title={ambiguityDetail || 'Mehrdeutige Zuordnung'}
+                                                      className="px-1 py-0.5 rounded border border-rose-500/40 bg-rose-950/50 text-[9px] text-rose-200 cursor-help"
+                                                    >
+                                                      Mehrdeutig
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              )}
+                                              {ambiguityDetail && (
+                                                <div className="text-[9.5px] text-rose-300/95 leading-snug">
+                                                  {ambiguityDetail}
+                                                </div>
+                                              )}
+                                              {cls?.notLoadedReason && (
+                                                <div className="text-[9.5px] text-slate-400 leading-snug">
+                                                  {cls.notLoadedReason}
+                                                </div>
+                                              )}
                                             </div>
-                                          )}
-                                          {cls && statusMeta && (
-                                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                              <span
-                                                className={`px-1.5 py-0.5 rounded border text-[9px] font-medium ${statusMeta.badgeClass}`}
-                                              >
-                                                {statusMeta.label}
-                                              </span>
-                                              <span className="text-[9px] text-slate-500">
-                                                {CONFIDENCE_LABELS[cls.confidence]}
-                                              </span>
-                                              {cls.isAmbiguous && (
-                                                <span className="px-1 py-0.5 rounded border border-rose-500/40 bg-rose-950/50 text-[9px] text-rose-200">
-                                                  Mehrdeutig
+                                            <div className="flex flex-col items-end gap-1 shrink-0">
+                                              {it.file && onSubmitChecklistVisioFile && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void onSubmitChecklistVisioFile(it.baseName, it.file!);
+                                                  }}
+                                                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer"
+                                                >
+                                                  Laden
+                                                </button>
+                                              )}
+                                              {cls && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setExpandedClassificationKey((prev) =>
+                                                      prev === rowKey ? null : rowKey
+                                                    )
+                                                  }
+                                                  className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-slate-300 cursor-pointer"
+                                                >
+                                                  {isExpanded ? 'Weniger ▴' : 'Evidenz ▾'}
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                          {isExpanded && cls && (
+                                            <div className="pt-1.5 mt-1 border-t border-slate-800/80 space-y-1 text-[9.5px] text-slate-300 leading-snug">
+                                              <div>
+                                                <span className="text-slate-400 font-medium">Konfidenz-Begründung: </span>
+                                                <span>{cls.confidenceReason}</span>
+                                              </div>
+                                              <div>
+                                                <span className="text-slate-400 font-medium">Referenzarten: </span>
+                                                <span>
+                                                  {cls.referenceKinds.length > 0
+                                                    ? cls.referenceKinds
+                                                        .map((k) => formatFolderReferenceKindLabel(k))
+                                                        .join(', ')
+                                                    : 'Keine im Ordner-Index erkannt'}
                                                 </span>
+                                              </div>
+                                              {cls.referencedBy.length > 0 && (
+                                                <div>
+                                                  <span className="text-slate-400 font-medium">Referenziert von: </span>
+                                                  <span className="font-mono text-slate-200">
+                                                    {cls.referencedBy.join(', ')}
+                                                  </span>
+                                                </div>
+                                              )}
+                                              {cls.entryPointHints.length > 0 && (
+                                                <div>
+                                                  <span className="text-slate-400 font-medium">Einstiegshinweise: </span>
+                                                  <span className="text-sky-200">
+                                                    {cls.entryPointHints.join(', ')}
+                                                  </span>
+                                                </div>
+                                              )}
+                                              {(cls.aliases.length > 0 || cls.cdnAliases.length > 0) && (
+                                                <div>
+                                                  <span className="text-slate-400 font-medium">Aliase / CDN: </span>
+                                                  <span className="font-mono text-slate-200">
+                                                    {[...cls.aliases, ...cls.cdnAliases.map((c) => `CDN ${c}`)].join(', ')}
+                                                  </span>
+                                                </div>
+                                              )}
+                                              {ambiguityDetail && (
+                                                <div className="text-rose-200">
+                                                  <span className="font-medium">Mehrdeutigkeit: </span>
+                                                  <span>{ambiguityDetail}</span>
+                                                </div>
                                               )}
                                             </div>
                                           )}
-                                          {cls?.notLoadedReason && (
-                                            <div className="text-[9.5px] text-slate-400 leading-snug">
-                                              {cls.notLoadedReason}
-                                            </div>
-                                          )}
                                         </div>
-                                        {it.file && onSubmitChecklistVisioFile && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              void onSubmitChecklistVisioFile(it.baseName, it.file!);
-                                            }}
-                                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 shrink-0 cursor-pointer"
-                                          >
-                                            Laden
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                              </>
-                            )}
-                            {lastFolderResolveSummary?.mode !== 'all' &&
-                              reconcileUnusedFolderEntries.length > 120 && (
-                                <div className="text-[10px] text-slate-500 text-center pt-0.5">
-                                  Zeige erste 120 von {reconcileUnusedFolderEntries.length} – bitte Suchfilter nutzen.
-                                </div>
-                              )}
+                                      );
+                                    })
+                                  )}
+                                  {filteredUnused.length > 120 && (
+                                    <div className="text-[10px] text-slate-500 text-center pt-0.5">
+                                      Zeige erste 120 von {filteredUnused.length} – bitte Suchfilter nutzen.
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>

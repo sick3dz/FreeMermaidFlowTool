@@ -77,7 +77,7 @@ export interface SbomPackageItem {
   corporateNote: string;
 }
 
-export const AUDIT_APP_VERSION = '1.7.7';
+export const AUDIT_APP_VERSION = '1.7.8';
 
 export const ENTERPRISE_HIGHLIGHT_TILES: EnterpriseHighlightTile[] = [
   {
@@ -496,7 +496,7 @@ export const ENTERPRISE_STAKEHOLDER_FACTS: EnterpriseStakeholderFact[] = [
     id: 'rev-inventory-export',
     stakeholder: 'Datenschutz (DSB)',
     factTitle: 'Natives Asset-Inventar (.xlsx / .csv / .json) im RAM',
-    evidence: 'Extrahiert Prompts, WAVs, Skillsets, DNIS/CDNs, Variablen, DB-/API-Aufrufe und Zeitpläne rein lokal und erzeugt 9-Blatt-Excel-Workbooks ohne externe Makros.',
+    evidence: 'Extrahiert Prompts, WAVs, Skillsets, DNIS/CDNs, Variablen, DTMF/Timer/Bedingungen, DB-/API-Aufrufe, Skript-Katalog, Ordner-Klassifikation, Genesys-Status und Holiday-DB rein lokal und erzeugt ungekürzte 14-Blatt-Excel-Workbooks ohne externe Makros.',
     reference: 'DSGVO Art. 5 · OpenXML',
   },
   {
@@ -746,18 +746,18 @@ if (incomingHasData || !existingCache.hasProjectData) {
     relevanceForCompany:
       'Für Bestandsaufnahmen, Fachbereichs-Übergaben und Migrationsplanung wird ein vollständiges Ressourcen-Inventar benötigt, das ohne Excel-Makros (VBA) und ohne Cloud-Konverter direkt lokal erzeugt wird.',
     technicalExplanation:
-      'src/utils/inventoryExporter.ts indiziert alle geladenen Skripte im Arbeitsspeicher nach Prompts/WAVs, Skillsets/Agents, DNIS/CDNs/Transfers, Variablen (inkl. Lese-/Schreibzählung), externen DB-/Hist-/API-Aufrufen, Subflows, Öffnungszeiten/SondZeit/Feiertagen sowie Anomalien (unbenutzte/fehlende/deaktivierte Referenzen). Der Export erzeugt direkt im RAM makrolose 9-Blatt-OpenXML-Workbooks (.xlsx via JSZip), UTF-8-BOM-CSV und strukturiertes JSON mit automatischer Token-Maskierung.',
+      'src/utils/inventoryExporter.ts indiziert alle geladenen Skripte im Arbeitsspeicher nach Prompts/WAVs, Skillsets/Agents, DNIS/CDNs/Transfers, Variablen (inkl. Lese-/Schreibzählung und aller Werte), externen DB-/Hist-/API-Aufrufen, Subflows, Öffnungszeiten/SondZeit/Feiertagen, DTMF/Timer/Bedingungen, Skript-Katalog, Ordner-Klassifikation (Root-Set), Genesys-Readiness & Holiday-DB sowie Befunden. Der Export erzeugt direkt im RAM makrolose 14-Blatt-OpenXML-Workbooks (.xlsx via JSZip), 6-Modi-UTF-8-BOM-CSV und vollständiges JSON mit automatischer Token-Maskierung.',
     excludedRisk:
       'Kein VBA-/Makro-Code im Excel-Export, kein ungeschützter Klartext-Export erkannter API-Tokens oder Secrets, 0 Byte Netzwerkverkehr bei der Datei-Erzeugung.',
     moduleHint: 'src/utils/inventoryExporter.ts · buildWorkspaceInventory() & exportInventoryXlsxBlob()',
-    codeTitle: 'CODE INSPECT: IN-MEMORY INVENTAR & MAKROLOSES 9-BLATT-XLSX',
+    codeTitle: 'CODE INSPECT: IN-MEMORY INVENTAR & MAKROLOSES 14-BLATT-XLSX',
     auditFacts: [
-      { label: 'Kategorien', value: '8 Asset-Domänen inkl. Anomalien' },
-      { label: 'Export-Formate', value: '9-Blatt .xlsx (makrolos) · .csv · .json' },
+      { label: 'Kategorien', value: '9 Asset-Domänen + Skript/Ordner/Genesys' },
+      { label: 'Export-Formate', value: '14-Blatt .xlsx (makrolos) · 6× .csv · .json' },
       { label: 'Secret-Schutz', value: 'Automatische Maskierung vor Export' },
     ],
-    codeExcerpt: `const bundle = buildWorkspaceInventory(workspace, { diagramTitle });
-// 100 % RAM-basiert: 9-Blatt OpenXML (.xlsx via JSZip), UTF-8-BOM CSV & JSON
+    codeExcerpt: `const bundle = buildWorkspaceInventory(workspace, { diagramTitle, folderSummary });
+// 100 % RAM-basiert: 14-Blatt OpenXML (.xlsx via JSZip), 6-Modi CSV & JSON
 const xlsxBlob = await exportInventoryXlsxBlob(bundle);
 const safeJson = exportInventoryJson(bundle); // Secrets vorab redaktiert`,
   },
