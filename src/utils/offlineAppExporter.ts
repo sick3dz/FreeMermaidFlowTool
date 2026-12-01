@@ -21,6 +21,10 @@ export const STUDIO_STORAGE_KEYS = {
   SAVED_LIST: 'mermaid_studio_local_saved_diagrams_v1',
   SCRIPT_WORKSPACE: 'mermaid_studio_local_script_workspace_v2',
   WORKSPACE_MODE: 'mermaid_studio_local_workspace_mode_v1',
+  GENESYS_PROJECT_OVERRIDES: 'mermaid_studio_local_genesys_project_overrides_v1',
+  GENESYS_TRANSLATE_SETTINGS: 'mermaid_studio_local_genesys_translate_settings_v1',
+  AVAYA_STRUCTURE_MERMAID: 'mermaid_studio_local_avaya_structure_mermaid_v1',
+  AVAYA_STRUCTURE_DIRECTION: 'mermaid_studio_local_avaya_structure_direction_v1',
   APPLIED_OFFLINE_SEED_ID: 'mermaid_studio_offline_applied_seed_id_v1',
 } as const;
 
@@ -169,6 +173,25 @@ export function inspectCachedStudioProject(): CachedStudioProjectSummary {
     readStudioStorage(STUDIO_STORAGE_KEYS.SAVED_LIST)
   );
   const savedDiagrams = Array.isArray(parsedSaved) ? parsedSaved : [];
+  const parsedProjectOverrides = safeParseJson<Record<string, unknown>>(
+    readStudioStorage(STUDIO_STORAGE_KEYS.GENESYS_PROJECT_OVERRIDES)
+  );
+  const parsedTranslateSettings = safeParseJson<Record<string, unknown>>(
+    readStudioStorage(STUDIO_STORAGE_KEYS.GENESYS_TRANSLATE_SETTINGS)
+  );
+  const savedStructureMermaid =
+    readStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID) ||
+    scriptWorkspace.customStructureMermaid ||
+    undefined;
+  const rawStructureDirection =
+    readStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION) ||
+    scriptWorkspace.customStructureDirection;
+  const savedStructureDirection: 'TD' | 'LR' | undefined =
+    rawStructureDirection === 'LR'
+      ? 'LR'
+      : rawStructureDirection === 'TD'
+        ? 'TD'
+        : undefined;
 
   const moduleCount = scriptWorkspace.modules.length;
   const savedDiagramCount = savedDiagrams.length;
@@ -196,6 +219,18 @@ export function inspectCachedStudioProject(): CachedStudioProjectSummary {
       workspaceMode,
       scriptWorkspace,
       savedDiagrams,
+      ...(parsedProjectOverrides && typeof parsedProjectOverrides === 'object'
+        ? { genesysProjectOverrides: parsedProjectOverrides }
+        : {}),
+      ...(parsedTranslateSettings && typeof parsedTranslateSettings === 'object'
+        ? { genesysTranslateSettings: parsedTranslateSettings }
+        : {}),
+      ...(savedStructureMermaid && savedStructureMermaid.trim()
+        ? { avayaStructureMermaid: savedStructureMermaid }
+        : {}),
+      ...(savedStructureDirection
+        ? { avayaStructureDirection: savedStructureDirection }
+        : {}),
     },
   };
 }
@@ -286,6 +321,18 @@ export async function extractSeedFromRecoveryFile(
         workspaceMode: parsed.workspaceMode === 'free' ? 'free' : 'guided',
         scriptWorkspace: parsed.scriptWorkspace || buildScriptWorkspace([]),
         savedDiagrams: Array.isArray(parsed.savedDiagrams) ? parsed.savedDiagrams : [],
+        ...(parsed.genesysProjectOverrides && typeof parsed.genesysProjectOverrides === 'object'
+          ? { genesysProjectOverrides: parsed.genesysProjectOverrides }
+          : {}),
+        ...(parsed.genesysTranslateSettings && typeof parsed.genesysTranslateSettings === 'object'
+          ? { genesysTranslateSettings: parsed.genesysTranslateSettings }
+          : {}),
+        ...(typeof parsed.avayaStructureMermaid === 'string' && parsed.avayaStructureMermaid.trim()
+          ? { avayaStructureMermaid: parsed.avayaStructureMermaid }
+          : {}),
+        ...(parsed.avayaStructureDirection === 'TD' || parsed.avayaStructureDirection === 'LR'
+          ? { avayaStructureDirection: parsed.avayaStructureDirection }
+          : {}),
       };
     }
   }
@@ -311,6 +358,18 @@ export async function extractSeedFromRecoveryFile(
         workspaceMode: parsed.workspaceMode === 'free' ? 'free' : 'guided',
         scriptWorkspace: parsed.scriptWorkspace || buildScriptWorkspace([]),
         savedDiagrams: Array.isArray(parsed.savedDiagrams) ? parsed.savedDiagrams : [],
+        ...(parsed.genesysProjectOverrides && typeof parsed.genesysProjectOverrides === 'object'
+          ? { genesysProjectOverrides: parsed.genesysProjectOverrides }
+          : {}),
+        ...(parsed.genesysTranslateSettings && typeof parsed.genesysTranslateSettings === 'object'
+          ? { genesysTranslateSettings: parsed.genesysTranslateSettings }
+          : {}),
+        ...(typeof parsed.avayaStructureMermaid === 'string' && parsed.avayaStructureMermaid.trim()
+          ? { avayaStructureMermaid: parsed.avayaStructureMermaid }
+          : {}),
+        ...(parsed.avayaStructureDirection === 'TD' || parsed.avayaStructureDirection === 'LR'
+          ? { avayaStructureDirection: parsed.avayaStructureDirection }
+          : {}),
       };
     }
   }
@@ -369,6 +428,63 @@ export function hydrateOfflineWorkspaceSeed(): void {
   }
   if (incomingHasData || !readStudioStorage(STUDIO_STORAGE_KEYS.WORKSPACE_MODE)) {
     writeStudioStorage(STUDIO_STORAGE_KEYS.WORKSPACE_MODE, seed.workspaceMode || 'guided');
+  }
+  if (
+    seed.genesysProjectOverrides &&
+    typeof seed.genesysProjectOverrides === 'object' &&
+    (incomingHasData || !readStudioStorage(STUDIO_STORAGE_KEYS.GENESYS_PROJECT_OVERRIDES))
+  ) {
+    writeStudioStorage(
+      STUDIO_STORAGE_KEYS.GENESYS_PROJECT_OVERRIDES,
+      JSON.stringify(seed.genesysProjectOverrides)
+    );
+  }
+  if (
+    seed.genesysTranslateSettings &&
+    typeof seed.genesysTranslateSettings === 'object' &&
+    (incomingHasData || !readStudioStorage(STUDIO_STORAGE_KEYS.GENESYS_TRANSLATE_SETTINGS))
+  ) {
+    writeStudioStorage(
+      STUDIO_STORAGE_KEYS.GENESYS_TRANSLATE_SETTINGS,
+      JSON.stringify(seed.genesysTranslateSettings)
+    );
+  }
+  const incomingStructureMermaid =
+    typeof seed.avayaStructureMermaid === 'string' && seed.avayaStructureMermaid.trim()
+      ? seed.avayaStructureMermaid
+      : typeof seed.scriptWorkspace?.customStructureMermaid === 'string' &&
+          seed.scriptWorkspace.customStructureMermaid.trim()
+        ? seed.scriptWorkspace.customStructureMermaid
+        : '';
+  if (
+    incomingStructureMermaid &&
+    (incomingHasData || !readStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID))
+  ) {
+    writeStudioStorage(
+      STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID,
+      incomingStructureMermaid
+    );
+  } else if (incomingHasData) {
+    writeStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID, '');
+  }
+
+  const incomingStructureDirection =
+    seed.avayaStructureDirection === 'TD' || seed.avayaStructureDirection === 'LR'
+      ? seed.avayaStructureDirection
+      : seed.scriptWorkspace?.customStructureDirection === 'TD' ||
+          seed.scriptWorkspace?.customStructureDirection === 'LR'
+        ? seed.scriptWorkspace.customStructureDirection
+        : undefined;
+  if (
+    incomingStructureDirection &&
+    (incomingHasData || !readStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION))
+  ) {
+    writeStudioStorage(
+      STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION,
+      incomingStructureDirection
+    );
+  } else if (incomingHasData) {
+    writeStudioStorage(STUDIO_STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION, 'TD');
   }
 
   writeStudioStorage(STUDIO_STORAGE_KEYS.APPLIED_OFFLINE_SEED_ID, seed.seedId);

@@ -8,23 +8,58 @@ import {
 } from './scriptCallflowParser';
 import { ScriptModule } from '../types/mermaidStudio';
 import {
+  ARCHY_ACTION_SCHEMA,
+  ARCHY_CALIBRATION_HOTSPOTS,
+  ARCHY_VERIFICATION_STATUSES,
+  COMMON_MODULE_FORBIDDEN_TRANSFER_ACTIONS,
+  DEFAULT_GENESYS_PROJECT_OVERRIDES,
+  DEFAULT_GENESYS_TRANSLATE_UI_SETTINGS,
+  FINDING_CODES,
   FlowIR,
+  GENESYS_FEASIBILITY_CATALOG,
+  GENESYS_FLOW_TYPE_RULES,
+  GenesysProjectOverrides,
+  VALIDATOR_ISSUE_CODES,
+  WARNING_CODES,
+  buildArchyCalibrationReferenceCases,
+  buildArchyCliVerifyCommandHint,
+  buildGenesysAdminPrerequisitesExport,
+  buildGenesysAdminProvisioningExport,
+  buildGenesysFeasibilityReportForScript,
+  buildGenesysFeasibilityReportForWorkspace,
+  PROVISIONING_TEMPLATE_PLACEHOLDERS,
+  REPORTING_INSTRUMENTATION_PLACEHOLDERS,
+  buildGenesysUatAndReportingExport,
+  buildReportingInstrumentationHintsFromFlowIR,
+  buildUatPathMatrixFromFlowIR,
   classifyFlowIRFinding,
+  computeMigrationEffort,
+  countActiveGenesysProjectOverrides,
   exportAllArchyYamlsZipBlob,
+  formatUatPathMatrixCsv,
+  generateArchyYaml,
+  generateInQueueCompanionArchyYaml,
+  normalizeGenesysProjectOverrides,
+  normalizeGenesysTranslateUiSettings,
   normalizeWarningClass,
   renderArchyYamlFromFlowIR,
   renderAvayaView,
   renderGenesysView,
+  runArchyCalibrationVerifyGate,
   toArchySlug,
   translateAvayaWorkspaceToGenesys,
   validateArchyYaml,
   validateIR,
+  validateScriptArchyYamls,
   verifyFlowIRCommentParity,
 } from './genesysMigrationAnalyzer';
 import {
   generateInteractiveCallflowHtml,
   parseCallflowGraph,
 } from './callflowEngine';
+import { buildWorkspaceInventory } from './inventoryExporter';
+import { extractSeedFromRecoveryFile } from './offlineAppExporter';
+import { extractModuleIntegrationRiskSummary } from './flixcheckSpec';
 
 function makeModule(scriptNumber: string, rawText: string, fileName?: string): ScriptModule {
   const parsed = parseCallflowTextWithFallback(`=== ${scriptNumber} ===\n${rawText}`);
@@ -271,16 +306,23 @@ SECTION Routing_And_Control
     expect(script.archyYaml).toContain('scheduleGroup:');
     expect(script.archyYaml).toContain('holiday:');
 
-    // Block 2: Hold Music, Delay & Busy
+    // Block 2: Hold Music, Delay & Busy — ausgelagert in In-Queue Begleit-Flow (nicht als invalide Inbound-Actions)
     expect(script.actions.some((a) => a.kind === 'playHoldMusic')).toBe(true);
     expect(script.actions.some((a) => a.kind === 'delay')).toBe(true);
-    expect(script.archyYaml).toContain('playHoldMusic:');
-    expect(script.archyYaml).toContain('delay:');
+    expect(script.archyYaml).not.toMatch(/^\s*-\s+playHoldMusic:/m);
+    expect(script.archyYaml).not.toMatch(/^\s*-\s+delay:/m);
+    expect(script.archyYaml).toContain('# GENESYS-REGEL');
+    expect(script.inQueueArchyYaml).toBeDefined();
+    expect(script.inQueueArchyYaml).toContain('inqueueCall:');
+    expect(script.inQueueArchyYaml).toContain('holdMusic:');
+    expect(validateArchyYaml(script.inQueueArchyYaml || '').isValid).toBe(true);
     expect(script.warnings.some((w) => w.code === 'IN_QUEUE_FLOW_REQUIRED')).toBe(true);
 
-    // Block 3: Priority, EWT & Logged Agents
+    // Block 3: Pre-Queue Priority (im Inbound an transferToAcd.priority konsumiert, nicht doppelt im In-Queue-Flow), EWT & Logged Agents
     expect(script.actions.some((a) => a.kind === 'setPriority')).toBe(true);
-    expect(script.archyYaml).toContain('setPriority:');
+    expect(script.archyYaml).not.toMatch(/^\s*-\s+setPriority:/m);
+    expect(script.archyYaml).toContain('priority:');
+    expect(script.inQueueArchyYaml).not.toContain('setPriority:');
     expect(script.archyYaml).toContain('Call.EstimatedWaitTime');
     expect(script.archyYaml).toContain('category: "Genesys_Cloud_Data_Actions"');
     expect(script.archyYaml).toContain('dataAction: "Get_Queue_Observations"');
@@ -901,8 +943,8 @@ SECTION CHECK_RESPONSE
     expect(script.archyYaml).toContain('Partner_Service_Queue');
     expect(script.archyYaml).toContain('lit: "+49300000100"');
 
-    // 5. Canonical flowIR v1.1 checks: scope-free expressions, sourceTrace & explicit terminal on every node
-    expect(script.flowIR.meta.version).toBe('1.1');
+    // 5. Canonical flowIR v1.2 checks: scope-free expressions, sourceTrace & explicit terminal on every node
+    expect(script.flowIR.meta.version).toBe('1.2');
     expect(script.flowIR.meta.sourceSystem).toBe('Avaya');
     expect(script.flowIR.meta.targetSystem).toBe('Genesys');
     for (const v of script.flowIR.variables) {
@@ -1332,7 +1374,7 @@ SECTION Single_Only
     expect(yamlVal.errors).toHaveLength(0);
   });
 
-  it('ZIP export writes canonical flowIR v1.1 JSON into migration-graphs/*.graph.json', async () => {
+  it('ZIP export writes canonical flowIR v1.2 JSON into migration-graphs/*.graph.json', async () => {
     const mod = makeModule(
       'Zip_IR_Test',
       `
@@ -1350,7 +1392,7 @@ SECTION Start
     expect(graphFile).toBeTruthy();
     const parsed = JSON.parse(await graphFile!.async('string'));
     expect(parsed.flowIR).toBeDefined();
-    expect(parsed.flowIR.meta.version).toBe('1.1');
+    expect(parsed.flowIR.meta.version).toBe('1.2');
     expect(Array.isArray(parsed.flowIR.nodes)).toBe(true);
     expect(Array.isArray(parsed.flowIR.transitions)).toBe(true);
     expect(Array.isArray(parsed.flowIR.findings)).toBe(true);
@@ -2140,7 +2182,10 @@ SECTION Start
 
     const activeScript = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([activeWaitMod])).scripts[0];
     expect(activeScript.yamlValidation.isValid).toBe(true);
-    expect(activeScript.archyYaml).toContain('delay:');
+    expect(activeScript.archyYaml).not.toMatch(/^\s*-\s+delay:/m);
+    expect(activeScript.archyYaml).toContain('# GENESYS-REGEL');
+    expect(activeScript.inQueueArchyYaml).toContain('inqueueCall:');
+    expect(activeScript.inQueueArchyYaml).toContain('holdMusic:');
     expect(activeScript.warnings.some((w) => w.code === 'WAIT_UNMAPPED_ACTIVE_PATH')).toBe(true);
     const activeWaitIr = activeScript.flowIR.findings.find(
       (f) => f.code === 'WAIT_UNMAPPED_ACTIVE_PATH'
@@ -2156,7 +2201,7 @@ SECTION Start
       `
 SECTION Start
   GIVE RAN Service_Welcome
-  QUEUE TO SKILLSET SERVICE_QUEUE
+  DISCONNECT
   WAIT 15
 SECTION Legacy_Orphan_Section
   WAIT 20
@@ -2749,8 +2794,3612 @@ SECTION Start
     expect(modes[0].archyYaml).toContain('# RESOLVED TARGET:');
     expect(modes[0].archyYaml).not.toContain('RESOLVED TARGET (v');
   });
+
+  it('Enforces Genesys Architect flow-type rules: commonModule root + endTask, In-Queue companion YAML, priority attachment, and strict validation matrix', async () => {
+    const sharedMod = makeModule(
+      'Shared_Greeting',
+      `
+SECTION Start
+  GIVE RAN Welcome_Shared
+`
+    );
+    const caller1 = makeModule('Caller_1', `SECTION Start\n  EXECUTE Shared_Greeting\n  DISCONNECT\n`);
+    const caller2 = makeModule('Caller_2', `SECTION Start\n  EXECUTE Shared_Greeting\n  DISCONNECT\n`);
+    const caller3 = makeModule('Caller_3', `SECTION Start\n  EXECUTE Shared_Greeting\n  DISCONNECT\n`);
+    const queueFlow = makeModule(
+      'Queue_With_Hold',
+      `
+SECTION Start
+  GIVE MUSIC Hold_Track
+  WAIT 15
+  QUEUE TO SKILLSET Support_Queue WITH PRIORITY 3
+`
+    );
+
+    const ws = buildScriptWorkspace([caller1, caller2, caller3, sharedMod, queueFlow]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+
+    // >=3 callers non-entry script emits valid commonModule: YAML with endTask:
+    const cmScript = res.scripts.find((s) => s.cleanName.includes('Shared_Greeting'))!;
+    expect(cmScript.targetFlowType).toBe('commonModule');
+    expect(cmScript.archyYaml).toMatch(/^commonModule:/m);
+    expect(cmScript.archyYaml).toContain('endTask:');
+    expect(cmScript.yamlValidation.isValid).toBe(true);
+    expect(cmScript.yamlValidation.detectedFlowType).toBe('commonModule');
+
+    // Dual emitter parity: renderArchyYamlFromFlowIR also emits commonModule: and passes validation
+    const cmIrYaml = renderArchyYamlFromFlowIR(cmScript.flowIR);
+    expect(cmIrYaml).toMatch(/^commonModule:/m);
+    expect(cmIrYaml).toContain('endTask:');
+    expect(validateArchyYaml(cmIrYaml).isValid).toBe(true);
+
+    // Queue flow attaches start priority onto transferToAcd and generates valid In-Queue companion YAML
+    const qScript = res.scripts.find((s) => s.cleanName.includes('Queue_With_Hold'))!;
+    expect(qScript.targetFlowType).toBe('inboundCall');
+    expect(qScript.archyYaml).toMatch(/^inboundCall:/m);
+    expect(qScript.archyYaml).toContain('transferToAcd:');
+    expect(qScript.archyYaml).toContain('priority:');
+    expect(qScript.archyYaml).not.toMatch(/^\s*-\s+playHoldMusic:/m);
+    expect(qScript.archyYaml).not.toMatch(/^\s*-\s+delay:/m);
+    expect(qScript.archyYaml).not.toMatch(/^\s*-\s+setPriority:/m);
+    expect(qScript.yamlValidation.isValid).toBe(true);
+
+    expect(qScript.inQueueArchyFilename).toBe(`${qScript.cleanName}_InQueue.yaml`);
+    expect(qScript.inQueueArchyYaml).toMatch(/^inqueueCall:/m);
+    expect(qScript.inQueueArchyYaml).toContain('holdMusic:');
+    expect(validateArchyYaml(qScript.inQueueArchyYaml || '').isValid).toBe(true);
+    expect(validateArchyYaml(qScript.inQueueArchyYaml || '').detectedFlowType).toBe('inqueueCall');
+
+    // Mermaid visually separates In-Queue companion subgraph and populates genesysNodeMetaById
+    expect(qScript.genesysMermaid).toContain('GC_INQUEUE_COMPANION');
+    expect(qScript.genesysMermaid).toContain('GC_INQ_FLOW');
+    expect(qScript.genesysNodeMetaById?.GC_START?.flowType).toBe('inboundCall');
+    expect(qScript.genesysNodeMetaById?.GC_INQ_FLOW?.flowType).toBe('inqueueCall');
+    expect(qScript.genesysNodeMetaById?.GC_INQ_FLOW?.ruleStatus).toBe('flow_split');
+    expect(Object.keys(res.masterGenesysNodeMetaById || {}).length).toBeGreaterThan(0);
+
+    // Validation matrix rejects forbidden actions in inboundCall
+    const invalidInbound = [
+      'inboundCall:',
+      '  name: "Bad_Inbound"',
+      '  defaultLanguage: "de-de"',
+      '  startUpRef: "/inboundCall/tasks/task[Main_Task]"',
+      '  tasks:',
+      '    - task:',
+      '        name: "Main_Task"',
+      '        refId: "Main_Task"',
+      '        actions:',
+      '          - delay:',
+      '              name: "Invalid_Delay"',
+      '          - playHoldMusic:',
+      '              name: "Invalid_Hold"',
+      '          - setPriority:',
+      '              name: "Invalid_Prio"',
+      '          - disconnect:',
+      '              name: "End"',
+    ].join('\n');
+    const badVal = validateArchyYaml(invalidInbound);
+    expect(badVal.isValid).toBe(false);
+    expect(badVal.errors.some((e) => e.code === 'UNSUPPORTED_ARCHY_ACTION')).toBe(true);
+    expect(badVal.errors.filter((e) => e.code === 'ACTION_NOT_ALLOWED_IN_FLOW_TYPE').length).toBeGreaterThanOrEqual(2);
+
+    // ZIP export includes *_InQueue.yaml companion file
+    const zipBlob = await exportAllArchyYamlsZipBlob(res);
+    const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+    expect(zip.file(`archy-flows/${qScript.cleanName}_InQueue.yaml`)).toBeTruthy();
+    const readme = await zip.file('README.md')?.async('string');
+    expect(readme).toContain('In-Queue Begleit-Flows');
+    expect(readme).toContain('Common Module Flow');
+  });
+
+  it('Generates context-aware feasibility reports, admin checklists, and embeds full Genesys guide + node metadata in Callflow.html', () => {
+    const mod = makeModule(
+      'Feasibility_Test_Flow',
+      `
+SECTION Start
+  GIVE MUSIC Wait_Music
+  WAIT 20
+  QUEUE TO SKILLSET Sales_DE, Sales_EN WITH PRIORITY 5
+`
+    );
+    const ws = buildScriptWorkspace([mod]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+    const script = res.scripts[0];
+
+    const scriptReport = buildGenesysFeasibilityReportForScript(script);
+    expect(scriptReport.counts.totalDetected).toBeGreaterThanOrEqual(2);
+    expect(scriptReport.detectedItems.some((d) => d.patternId === 'inqueue_hold_music')).toBe(true);
+    expect(scriptReport.detectedItems.some((d) => d.patternId === 'multi_skillset_bullseye')).toBe(true);
+    expect(scriptReport.adminChecklist.some((c) => c.objectType === 'Queue')).toBe(true);
+    expect(scriptReport.adminChecklist.some((c) => c.objectType === 'In-Queue Call Flow')).toBe(true);
+
+    const wsReport = buildGenesysFeasibilityReportForWorkspace(res);
+    expect(wsReport.scope).toBe('workspace');
+    expect(wsReport.counts.totalDetected).toBeGreaterThanOrEqual(2);
+    expect(GENESYS_FEASIBILITY_CATALOG.length).toBe(12);
+
+    // Standalone Callflow.html embeds feasibility button, modal, catalog, In-Queue YAML, and nodeMetaById
+    const dummySvg = '<svg viewBox="0 0 100 100"><g class="node" id="flowchart-GC_START-0"></g></svg>';
+    const html = generateInteractiveCallflowHtml(
+      'Genesys Test Export',
+      dummySvg,
+      parseCallflowGraph(script.genesysMermaid),
+      'dark',
+      {
+        views: [
+          {
+            key: `script:${script.scriptNumber}`,
+            label: script.cleanName,
+            scriptNumber: script.scriptNumber,
+            svg: dummySvg,
+            graph: parseCallflowGraph(script.genesysMermaid),
+            genesysVariantRefs: { 'strict-dataAction': 'v0' },
+          },
+        ],
+        activeViewKey: `script:${script.scriptNumber}`,
+        genesysSvgPool: {
+          s0: { svg: dummySvg, graph: parseCallflowGraph(script.genesysMermaid) },
+        },
+        genesysTextPool: {
+          t0: script.archyYaml,
+          t1: script.inQueueArchyYaml || '',
+        },
+        genesysVariantPool: {
+          v0: {
+            svgKey: 's0',
+            targetFlowType: script.targetFlowType,
+            archyYamlKey: 't0',
+            archyFilename: script.archyFilename,
+            inQueueArchyYamlKey: 't1',
+            inQueueArchyFilename: script.inQueueArchyFilename,
+            nodeMetaById: script.genesysNodeMetaById,
+            feasibilityReport: scriptReport,
+            readiness: script.readiness,
+            readinessReasons: script.readinessReasons,
+          },
+        },
+        genesysFeasibilityCatalog: GENESYS_FEASIBILITY_CATALOG,
+      }
+    );
+
+    expect(html).toContain('id="btn-genesys-feasibility"');
+    expect(html).toContain('Wie in Genesys möglich?');
+    expect(html).toContain('id="genesys-feasibility-overlay"');
+    expect(html).toContain('inqueue_hold_music');
+    expect(html).toContain('GC_INQ_FLOW');
+    expect(html).toContain('In-Queue Begleit-Flow');
+  });
+
+  it('GEN-01: extractModuleIntegrationRiskSummary recognizes hardcoded secrets, v1 deprecation, missing response/error fallback, and missing contract fields', () => {
+    const mod = makeModule(
+      'Flix_Risk_Extract',
+      `
+SECTION Start
+  SET CV_api_key = "sk_live_9876543210secret"
+  ASSIGN "Bearer tok_secret_alpha_999" TO gv_auth_token
+  SEND REQUEST FlixCheck_HDX, "https://api.flixcheck.com/api/v1/checks"
+  DISCONNECT
+`
+    );
+    const summary = extractModuleIntegrationRiskSummary(mod);
+    expect(summary.hasExternalApi).toBe(true);
+    expect(summary.hasFlixcheck).toBe(true);
+    expect(summary.hasHardcodedSecret).toBe(true);
+    expect(summary.secretValues).toContain('sk_live_9876543210secret');
+    expect(summary.secretValues).toContain('tok_secret_alpha_999');
+    expect(summary.hasDeprecatedV1).toBe(true);
+    expect(summary.deprecatedEndpoints).toContain('/api/v1/checks');
+    expect(summary.hasMissingResponseHandler).toBe(true);
+    expect(summary.hasMissingErrorFallback).toBe(true);
+    expect(summary.hasMissingContractFields).toBe(true);
+    expect(summary.missingContractFields).toEqual(['templateId', 'channel']);
+  });
+
+  it('GEN-01: redacts plaintext secrets across Archy YAML, FlowIR, Mermaid, Inspector metadata, ZIP, and Callflow.html while propagating all 5 integration/security findings', async () => {
+    const secretA = 'sk_live_9876543210secret';
+    const secretB = 'tok_secret_alpha_999';
+    const bearerB = `Bearer ${secretB}`;
+    const secretUui = 'superSecretTokenValueXYZ123';
+
+    const leakyMod = makeModule(
+      'FlixCheck_Leaky_Legacy',
+      `
+SECTION Start
+  SET CV_api_key = "${secretA}"
+  ASSIGN "${bearerB}" TO gv_auth_token
+  SET CV_uui_header = "api_key=${secretUui}"
+  SEND REQUEST FlixCheck_HDX, "https://api.flixcheck.com/api/v1/checks"
+  QUEUE TO SKILLSET Flix_Support
+`
+    );
+
+    const ws = buildScriptWorkspace([leakyMod]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+    const script = res.scripts[0];
+
+    // 1. All 5 security & integration finding/warning codes must surface
+    const warningCodes = new Set(script.warnings.map((w) => w.code));
+    expect(warningCodes.has('FLIXCHECK_HARDCODED_SECRET')).toBe(true);
+    expect(warningCodes.has('FLIXCHECK_API_V1_DEPRECATED')).toBe(true);
+    expect(warningCodes.has('INTEGRATION_NO_RESPONSE_HANDLER')).toBe(true);
+    expect(warningCodes.has('INTEGRATION_NO_ERROR_FALLBACK')).toBe(true);
+    expect(warningCodes.has('FLIXCHECK_MISSING_CONTRACT_FIELDS')).toBe(true);
+
+    const secretWarn = script.warnings.find((w) => w.code === 'FLIXCHECK_HARDCODED_SECRET');
+    expect(secretWarn?.severity).toBe('blocker');
+
+    const v1Warn = script.warnings.find((w) => w.code === 'FLIXCHECK_API_V1_DEPRECATED');
+    expect(v1Warn?.message).toContain('31.12.2026');
+    expect(v1Warn?.message).toContain('v7');
+
+    // 2. FlowIR findings & classification categories
+    const irFindingCodes = new Set(script.flowIR.findings.map((f) => f.code));
+    expect(irFindingCodes.has('FLIXCHECK_HARDCODED_SECRET')).toBe(true);
+    expect(irFindingCodes.has('FLIXCHECK_API_V1_DEPRECATED')).toBe(true);
+    expect(irFindingCodes.has('INTEGRATION_NO_RESPONSE_HANDLER')).toBe(true);
+    expect(irFindingCodes.has('INTEGRATION_NO_ERROR_FALLBACK')).toBe(true);
+    expect(irFindingCodes.has('FLIXCHECK_MISSING_CONTRACT_FIELDS')).toBe(true);
+
+    const secretIrFinding = script.flowIR.findings.find(
+      (f) => f.code === 'FLIXCHECK_HARDCODED_SECRET'
+    );
+    expect(secretIrFinding?.severity).toBe('ERROR');
+    expect(secretIrFinding?.category).toBe('security');
+
+    expect(classifyFlowIRFinding('FLIXCHECK_HARDCODED_SECRET').category).toBe('security');
+    expect(classifyFlowIRFinding('FLIXCHECK_API_V1_DEPRECATED').category).toBe('integration');
+    expect(verifyFlowIRCommentParity(script.flowIR).isSynchronized).toBe(true);
+
+    // 3. Version-Free YAML Comment Guard still passes on both YAML renderers
+    const irYaml = renderArchyYamlFromFlowIR(script.flowIR);
+    const versionInCommentRe = /\bv?\d+\.\d+(?:\.\d+)?\b/i;
+    for (const yaml of [script.archyYaml, irYaml]) {
+      for (const commentLine of yaml
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('#'))) {
+        expect(commentLine).not.toMatch(versionInCommentRe);
+      }
+    }
+
+    // 4. Export ZIP & Callflow.html
+    const zipBlob = await exportAllArchyYamlsZipBlob(res);
+    const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+    const zipYaml = (await zip.file(`archy-flows/${script.archyFilename}`)?.async('string')) || '';
+    const zipGraphJson =
+      (await zip.file(`migration-graphs/${script.cleanName}.graph.json`)?.async('string')) || '';
+    const zipReadme = (await zip.file('README.md')?.async('string')) || '';
+    const zipOverviewMmd = (await zip.file('genesys-overview.mmd')?.async('string')) || '';
+
+    const dummySvg = '<svg viewBox="0 0 100 100"><g class="node" id="flowchart-GC_START-0"></g></svg>';
+    const html = generateInteractiveCallflowHtml(
+      'GEN-01 Redaction Test',
+      dummySvg,
+      parseCallflowGraph(script.genesysMermaid),
+      'dark',
+      {
+        views: [
+          {
+            key: `script:${script.scriptNumber}`,
+            label: script.cleanName,
+            scriptNumber: script.scriptNumber,
+            svg: dummySvg,
+            graph: parseCallflowGraph(script.genesysMermaid),
+            genesysVariantRefs: { 'strict-dataAction': 'v0' },
+          },
+        ],
+        activeViewKey: `script:${script.scriptNumber}`,
+        genesysSvgPool: {
+          s0: { svg: dummySvg, graph: parseCallflowGraph(script.genesysMermaid) },
+        },
+        genesysTextPool: {
+          t0: script.archyYaml,
+          t1: JSON.stringify(script.flowIR),
+        },
+        genesysVariantPool: {
+          v0: {
+            svgKey: 's0',
+            targetFlowType: script.targetFlowType,
+            archyYamlKey: 't0',
+            archyFilename: script.archyFilename,
+            flowIrKey: 't1',
+            nodeMetaById: script.genesysNodeMetaById,
+            warnings: script.warnings,
+            irFindings: script.flowIR.findings.map((f) => {
+              const cls = classifyFlowIRFinding(f.code);
+              return {
+                severity:
+                  f.severity === 'ERROR'
+                    ? 'error'
+                    : f.severity === 'WARN'
+                    ? 'warning'
+                    : 'info',
+                code: f.code,
+                message: f.message,
+                category: f.category || cls.category,
+                warningClass: f.warningClass || cls.warningClass,
+                requiresBusinessReview:
+                  f.requiresBusinessReview ?? cls.requiresBusinessReview,
+              };
+            }),
+            avayaReport: {
+              mode: 'avaya',
+              summary: [script.avayaView.kurzfazit],
+              assumptionsAndOpenPoints: script.avayaView.annahmenUndOffenePunkte,
+              migrationHints: script.avayaView.migrationshinweise,
+            },
+            genesysReport: {
+              mode: 'genesys',
+              summary: [script.genesysView.kurzfazit],
+              assumptionsAndOpenPoints: script.genesysView.annahmenUndOffenePunkte,
+              migrationHints: script.genesysView.migrationshinweise,
+            },
+          },
+        },
+      }
+    );
+
+    // 5. ZERO plaintext secrets allowed in ANY Genesys output artifact
+    const allArtifacts = [
+      script.archyYaml,
+      irYaml,
+      JSON.stringify(script.flowIR),
+      script.avayaView.markdownReport,
+      script.genesysView.markdownReport,
+      script.genesysMermaid,
+      res.masterGenesysMermaid,
+      JSON.stringify(script.genesysNodeMetaById || {}),
+      JSON.stringify(res.masterGenesysNodeMetaById || {}),
+      JSON.stringify(script.variables),
+      JSON.stringify(script.actions),
+      JSON.stringify(script.warnings),
+      zipYaml,
+      zipGraphJson,
+      zipReadme,
+      zipOverviewMmd,
+      html,
+    ];
+
+    for (const secret of [secretA, secretB, bearerB, secretUui]) {
+      for (const artifact of allArtifacts) {
+        expect(artifact).not.toContain(secret);
+      }
+    }
+    expect(script.archyYaml).toContain('***redacted***');
+    expect(JSON.stringify(script.flowIR)).toContain('***redacted***');
+  });
+
+  it('GEN-01: clean FlixCheck v7 script enriches callDataAction inputs without emitting false-positive risk findings', () => {
+    const cleanMod = makeModule(
+      'FlixCheck_Clean_v7',
+      `
+SECTION Start
+  ASSIGN "TPL_KFZ_2026" TO gv_templateId
+  ASSIGN "whatsapp" TO gv_channel
+  SEND REQUEST FlixCheck_HDX, "https://api.flixcheck.com/user/v7/checks"
+  GET RESPONSE FlixCheck_HDX, CV_flix_resp
+  IF CV_flix_resp = "ERROR" THEN
+    QUEUE TO SKILLSET Fallback_Queue
+  END IF
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([cleanMod]));
+    const script = res.scripts[0];
+
+    const codes = new Set([
+      ...script.warnings.map((w) => w.code),
+      ...script.flowIR.findings.map((f) => f.code),
+    ]);
+    expect(codes.has('FLIXCHECK_HARDCODED_SECRET')).toBe(false);
+    expect(codes.has('FLIXCHECK_API_V1_DEPRECATED')).toBe(false);
+    expect(codes.has('INTEGRATION_NO_RESPONSE_HANDLER')).toBe(false);
+    expect(codes.has('INTEGRATION_NO_ERROR_FALLBACK')).toBe(false);
+    expect(codes.has('FLIXCHECK_MISSING_CONTRACT_FIELDS')).toBe(false);
+
+    expect(script.archyYaml).toContain('name: "templateId"');
+    expect(script.archyYaml).toContain('TPL_KFZ_2026');
+    expect(script.archyYaml).toContain('name: "channel"');
+    expect(script.archyYaml).toContain('whatsapp');
+    expect(script.archyYaml).toContain('name: "endpointPath"');
+    expect(script.archyYaml).toContain('/user/v7/checks');
+  });
+
+  it('GEN-01: ordinary internal HDX SEND REQUEST without external API context does not trigger FlixCheck/integration false positives', () => {
+    const internalHdxMod = makeModule(
+      'Internal_Host_Flow',
+      `
+SECTION Start
+  SEND REQUEST Host_CRM, CV_cust_id
+  GET RESPONSE Host_CRM, CV_crm_data
+  QUEUE TO SKILLSET Service_Queue
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([internalHdxMod]));
+    const script = res.scripts[0];
+    const codes = new Set([
+      ...script.warnings.map((w) => w.code),
+      ...script.flowIR.findings.map((f) => f.code),
+    ]);
+    expect(codes.has('FLIXCHECK_HARDCODED_SECRET')).toBe(false);
+    expect(codes.has('FLIXCHECK_API_V1_DEPRECATED')).toBe(false);
+    expect(codes.has('INTEGRATION_NO_RESPONSE_HANDLER')).toBe(false);
+    expect(codes.has('INTEGRATION_NO_ERROR_FALLBACK')).toBe(false);
+    expect(codes.has('FLIXCHECK_MISSING_CONTRACT_FIELDS')).toBe(false);
+  });
+
+  it('GEN-02: feasibility guide triggers common_module_split on FlowIR MISSING_SUBFLOW_SOURCE findings', () => {
+    const callerMod = makeModule(
+      'Caller_With_Unloaded_Subflow',
+      `
+SECTION Start
+  EXECUTE Unloaded_Legacy_Sub
+  DISCONNECT
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([callerMod]));
+    const script = res.scripts[0];
+
+    expect(script.flowIR.findings.some((f) => f.code === 'MISSING_SUBFLOW_SOURCE')).toBe(true);
+    const report = buildGenesysFeasibilityReportForScript(script);
+    const cmItem = report.detectedItems.find((d) => d.patternId === 'common_module_split');
+    expect(cmItem).toBeDefined();
+    expect(cmItem!.occurrences).toBeGreaterThanOrEqual(1);
+
+    // Direct minimal input test ensuring MISSING_SUBFLOW_SOURCE alone triggers common_module_split
+    const minimalReport = buildGenesysFeasibilityReportForScript({
+      scriptNumber: '9001',
+      cleanName: 'Direct_Subflow_Check',
+      fileName: 'Direct_Subflow_Check.s',
+      isEntryPoint: true,
+      isCommonModuleTarget: false,
+      warnings: [],
+      actions: [],
+      flowIR: {
+        findings: [
+          {
+            code: 'MISSING_SUBFLOW_SOURCE',
+            severity: 'WARN',
+            message: 'Subflow Quelle fehlt',
+            sourceTrace: { lineStart: 4 },
+          },
+        ],
+      },
+    });
+    const minimalCm = minimalReport.detectedItems.find((d) => d.patternId === 'common_module_split');
+    expect(minimalCm).toBeDefined();
+    expect(minimalCm?.affectedScripts[0]?.lines).toContain(4);
+  });
+
+  it('GEN-03: Master Mermaid separates Oracle, FlixCheck, Holiday_Service, and Genesys_Cloud_Data_Actions without routing Holiday/QueueObs into GC_DA_ORACLE', () => {
+    const holidayAndQueueObsMod = makeModule(
+      'Holiday_And_QueueObs_Flow',
+      `
+SECTION Start
+  IF date = Sys_HolidayList_Region THEN
+    DISCONNECT
+  END IF
+  IF LOGGED AGENTS Skill_Sales = 0 THEN
+    GIVE RAN No_Agents
+    DISCONNECT
+  END IF
+  QUEUE TO SKILLSET Skill_Sales
+`
+    );
+
+    const onlyHolidayAndQueueObsWs = translateAvayaWorkspaceToGenesys(
+      buildScriptWorkspace([holidayAndQueueObsMod])
+    );
+    expect(onlyHolidayAndQueueObsWs.masterGenesysMermaid).toContain('GC_DA_HOLIDAY');
+    expect(onlyHolidayAndQueueObsWs.masterGenesysMermaid).toContain('GC_DA_QUEUE_OBS');
+    expect(onlyHolidayAndQueueObsWs.masterGenesysMermaid).not.toContain('GC_DA_ORACLE');
+    expect(onlyHolidayAndQueueObsWs.masterGenesysNodeMetaById?.GC_DA_HOLIDAY).toBeDefined();
+    expect(onlyHolidayAndQueueObsWs.masterGenesysNodeMetaById?.GC_DA_QUEUE_OBS).toBeDefined();
+    expect(onlyHolidayAndQueueObsWs.masterGenesysNodeMetaById?.GC_DA_ORACLE).toBeUndefined();
+    expect(onlyHolidayAndQueueObsWs.masterGenesysMermaid).not.toContain('GC_TRUNCATED');
+
+    const oracleMod = makeModule(
+      'Oracle_Lookup_Flow',
+      `
+SECTION Start
+  SEND REQUEST Oracle_CRM, CV_cust_id
+  GET RESPONSE Oracle_CRM, CV_cust_status
+  QUEUE TO SKILLSET Support_Queue
+`
+    );
+    const flixMod = makeModule(
+      'Flix_Service_Flow',
+      `
+SECTION Start
+  SEND REQUEST FlixCheck_HDX, "https://api.flixcheck.com/user/v7/checks"
+  GET RESPONSE FlixCheck_HDX, CV_flix_resp
+  QUEUE TO SKILLSET Flix_Queue
+`
+    );
+
+    const allFourWs = translateAvayaWorkspaceToGenesys(
+      buildScriptWorkspace([holidayAndQueueObsMod, oracleMod, flixMod])
+    );
+    expect(allFourWs.masterGenesysMermaid).toContain('GC_DA_ORACLE');
+    expect(allFourWs.masterGenesysMermaid).toContain('GC_DA_FLIX');
+    expect(allFourWs.masterGenesysMermaid).toContain('GC_DA_HOLIDAY');
+    expect(allFourWs.masterGenesysMermaid).toContain('GC_DA_QUEUE_OBS');
+    expect(allFourWs.masterGenesysNodeMetaById?.GC_DA_ORACLE).toBeDefined();
+    expect(allFourWs.masterGenesysNodeMetaById?.GC_DA_FLIX).toBeDefined();
+    expect(allFourWs.masterGenesysNodeMetaById?.GC_DA_HOLIDAY).toBeDefined();
+    expect(allFourWs.masterGenesysNodeMetaById?.GC_DA_QUEUE_OBS).toBeDefined();
+  });
+
+  it('GEN-03: Master Mermaid emits GC_TRUNCATED notice node and metadata when workspace exceeds overview cap', () => {
+    const manyModules: ScriptModule[] = [];
+    for (let i = 1; i <= 32; i += 1) {
+      manyModules.push(
+        makeModule(
+          `Simple_Flow_${String(i).padStart(2, '0')}`,
+          `
+SECTION Start
+  GIVE RAN Prompt_${i}
+  QUEUE TO SKILLSET Queue_${i}
+`
+        )
+      );
+    }
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace(manyModules));
+    expect(res.summary.totalScripts).toBe(32);
+    expect(res.masterGenesysMermaid).toContain('GC_TRUNCATED');
+    expect(res.masterGenesysMermaid).toContain('+4 weitere Skripte nicht dargestellt (28/32 gezeigt)');
+    expect(res.masterGenesysNodeMetaById?.GC_TRUNCATED).toBeDefined();
+    expect(res.masterGenesysNodeMetaById?.GC_TRUNCATED?.kind).toBe('truncationNotice');
+    expect(res.masterGenesysNodeMetaById?.GC_TRUNCATED?.ruleStatus).toBe('warning');
+  });
+
+  it('GEN-04: validates inQueueArchyYaml automatically and mirrors YAML validation errors via ARCHY_YAML_VALIDATION_ERROR', async () => {
+    const queueMod = makeModule(
+      'Queue_Validation_Flow',
+      `
+SECTION Start
+  GIVE MUSIC Wait_Music_DE
+  WAIT 15
+  QUEUE TO SKILLSET Service_Queue
+`
+    );
+    const linearMod = makeModule(
+      'Linear_No_InQueue',
+      `
+SECTION Start
+  GIVE RAN Welcome_Prompt
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+
+    const ws = buildScriptWorkspace([queueMod, linearMod]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+    const qScript = res.scripts.find((s) => s.cleanName.includes('Queue_Validation_Flow'))!;
+    const lScript = res.scripts.find((s) => s.cleanName.includes('Linear_No_InQueue'))!;
+
+    // 1. Valid companion In-Queue YAML is stored as inQueueYamlValidation on script model
+    expect(qScript.inQueueArchyYaml).toBeDefined();
+    expect(qScript.inQueueYamlValidation).toBeDefined();
+    expect(qScript.inQueueYamlValidation?.isValid).toBe(true);
+    expect(qScript.inQueueYamlValidation?.detectedFlowType).toBe('inqueueCall');
+    expect(qScript.inQueueYamlValidation?.errors).toHaveLength(0);
+    expect(qScript.warnings.some((w) => w.code === 'ARCHY_YAML_VALIDATION_ERROR')).toBe(false);
+
+    expect(lScript.inQueueArchyYaml).toBeUndefined();
+    expect(lScript.inQueueYamlValidation).toBeUndefined();
+    expect(res.summary.yamlValidScriptCount).toBe(2);
+    expect(res.summary.yamlErrorCount).toBe(0);
+
+    // 2. Invalid inQueueArchyYaml triggers inQueueYamlValidation error + ARCHY_YAML_VALIDATION_ERROR blocker warning
+    qScript.inQueueArchyYaml = [
+      'inqueueCall:',
+      '  name: "Broken_InQueue"',
+      '  defaultLanguage: "de-de"',
+      '  startUpRef: "/inqueueCall/tasks/task[InQueue_Hold_Task]"',
+      '  tasks:',
+      '    - task:',
+      '        name: "InQueue_Hold_Task"',
+      '        refId: "InQueue_Hold_Task"',
+      '        actions:',
+      '          - delay:',
+      '              name: "Forbidden_Delay"',
+    ].join('\n');
+
+    validateScriptArchyYamls(qScript);
+    // Calling twice must not duplicate ARCHY_YAML_VALIDATION_ERROR warnings
+    validateScriptArchyYamls(qScript);
+
+    expect(qScript.inQueueYamlValidation?.isValid).toBe(false);
+    expect(qScript.inQueueYamlValidation?.errors.length).toBeGreaterThanOrEqual(1);
+    const yamlWarn = qScript.warnings.filter((w) => w.code === 'ARCHY_YAML_VALIDATION_ERROR');
+    expect(yamlWarn.length).toBe(qScript.inQueueYamlValidation!.errors.length);
+    expect(yamlWarn[0].severity).toBe('blocker');
+    expect(yamlWarn[0].message).toContain(qScript.inQueueArchyFilename!);
+    expect(yamlWarn[0].lineNumber).toBeGreaterThan(0);
+
+    // 3. Invalid primary YAML also mirrors ARCHY_YAML_VALIDATION_ERROR
+    lScript.archyYaml = 'inboundCall:\n  name: "Broken Main"\n';
+    validateScriptArchyYamls(lScript);
+    expect(lScript.yamlValidation.isValid).toBe(false);
+    expect(
+      lScript.warnings.some(
+        (w) =>
+          w.code === 'ARCHY_YAML_VALIDATION_ERROR' &&
+          w.severity === 'blocker' &&
+          w.message.includes(lScript.archyFilename)
+      )
+    ).toBe(true);
+
+    // 4. Export ZIP README & Inventory reflect In-Queue validation failure
+    const invBundle = buildWorkspaceInventory(ws, {
+      genesysTranslation: {
+        ...res,
+        summary: {
+          ...res.summary,
+          yamlValidScriptCount: res.scripts.filter(
+            (s) =>
+              s.yamlValidation.isValid &&
+              (!s.inQueueYamlValidation || s.inQueueYamlValidation.isValid)
+          ).length,
+          yamlErrorCount: res.scripts.reduce(
+            (acc, s) =>
+              acc + s.yamlValidation.errors.length + (s.inQueueYamlValidation?.errors.length || 0),
+            0
+          ),
+        },
+      },
+    });
+    const invScript = invBundle.genesysMigration?.scripts.find((s) =>
+      s.cleanName.includes('Queue_Validation_Flow')
+    );
+    expect(invScript?.yamlValid).toBe(false);
+    expect(invScript?.inQueueYamlValid).toBe(false);
+    expect(invScript?.inQueueYamlErrorCount).toBeGreaterThanOrEqual(1);
+    expect(
+      invBundle.genesysMigration?.findings.some(
+        (f) => f.source === 'yaml-validation' && f.sourceLabel === 'Archy YAML (In-Queue)'
+      )
+    ).toBe(true);
+
+    const zipBlob = await exportAllArchyYamlsZipBlob(res);
+    const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+    const readme = (await zip.file('README.md')?.async('string')) || '';
+    expect(readme).toContain(
+      `${qScript.inQueueArchyFilename}\` (${qScript.inQueueYamlValidation!.errors.length} Fehler)`
+    );
+
+    // 5. Callflow.html embeds inQueueYamlValidation status and errors
+    const dummySvg = '<svg viewBox="0 0 100 100"><g class="node" id="flowchart-GC_START-0"></g></svg>';
+    const html = generateInteractiveCallflowHtml(
+      'GEN-04 In-Queue Validation Test',
+      dummySvg,
+      parseCallflowGraph(qScript.genesysMermaid),
+      'dark',
+      {
+        views: [
+          {
+            key: `script:${qScript.scriptNumber}`,
+            label: qScript.cleanName,
+            scriptNumber: qScript.scriptNumber,
+            svg: dummySvg,
+            graph: parseCallflowGraph(qScript.genesysMermaid),
+            genesysVariantRefs: { 'strict-dataAction': 'v0' },
+          },
+        ],
+        activeViewKey: `script:${qScript.scriptNumber}`,
+        genesysSvgPool: {
+          s0: { svg: dummySvg, graph: parseCallflowGraph(qScript.genesysMermaid) },
+        },
+        genesysTextPool: {
+          t0: qScript.archyYaml,
+          t1: qScript.inQueueArchyYaml || '',
+        },
+        genesysVariantPool: {
+          v0: {
+            svgKey: 's0',
+            targetFlowType: qScript.targetFlowType,
+            archyYamlKey: 't0',
+            archyFilename: qScript.archyFilename,
+            inQueueArchyYamlKey: 't1',
+            inQueueArchyFilename: qScript.inQueueArchyFilename,
+            yamlValidation: {
+              isValid: qScript.yamlValidation.isValid,
+              errorCount: qScript.yamlValidation.errors.length,
+              warningCount: qScript.yamlValidation.warnings.length,
+              errors: qScript.yamlValidation.errors,
+              warnings: qScript.yamlValidation.warnings,
+            },
+            inQueueYamlValidation: {
+              isValid: qScript.inQueueYamlValidation!.isValid,
+              errorCount: qScript.inQueueYamlValidation!.errors.length,
+              warningCount: qScript.inQueueYamlValidation!.warnings.length,
+              errors: qScript.inQueueYamlValidation!.errors.map((e) => ({
+                ...e,
+                fileName: qScript.inQueueArchyFilename,
+              })),
+              warnings: qScript.inQueueYamlValidation!.warnings,
+            },
+            warnings: qScript.warnings,
+          },
+        },
+      }
+    );
+    expect(html).toContain('inQueueYamlValidation');
+    expect(html).toContain('In-Queue Begleit-Flow (');
+  });
+
+  it('GEN-05: central genesysArchyRules registry exposes canonical codes, flow-type rules and excludes delay/playHoldMusic from ARCHY_ACTION_SCHEMA', () => {
+    expect(FINDING_CODES.COMMON_MODULE_TRANSFER_FORBIDDEN).toBe('COMMON_MODULE_TRANSFER_FORBIDDEN');
+    expect(WARNING_CODES.COMMON_MODULE_TRANSFER_FORBIDDEN).toBe('COMMON_MODULE_TRANSFER_FORBIDDEN');
+    expect(VALIDATOR_ISSUE_CODES.COMMON_MODULE_TRANSFER_FORBIDDEN).toBe('COMMON_MODULE_TRANSFER_FORBIDDEN');
+    expect(VALIDATOR_ISSUE_CODES.UNSUPPORTED_VARIABLE_FLAG).toBe('UNSUPPORTED_VARIABLE_FLAG');
+    expect(VALIDATOR_ISSUE_CODES.INVALID_VARIABLE_FLAG).toBe('INVALID_VARIABLE_FLAG');
+    expect(VALIDATOR_ISSUE_CODES.UNKNOWN_VARIABLE_PROPERTY).toBe('UNKNOWN_VARIABLE_PROPERTY');
+
+    expect(ARCHY_ACTION_SCHEMA.delay).toBeUndefined();
+    expect(ARCHY_ACTION_SCHEMA.playHoldMusic).toBeUndefined();
+    expect(ARCHY_ACTION_SCHEMA.holdMusic).toBeDefined();
+
+    expect(GENESYS_FLOW_TYPE_RULES.inboundCall.supportsVariableInputOutputFlags).toBe(false);
+    expect(GENESYS_FLOW_TYPE_RULES.inqueueCall.supportsVariableInputOutputFlags).toBe(false);
+    expect(GENESYS_FLOW_TYPE_RULES.commonModule.supportsVariableInputOutputFlags).toBe(true);
+
+    for (const action of ['transferToAcd', 'transferToNumber', 'transferToVoicemail', 'disconnect', 'createCallback']) {
+      expect(COMMON_MODULE_FORBIDDEN_TRANSFER_ACTIONS.has(action)).toBe(true);
+      expect(GENESYS_FLOW_TYPE_RULES.commonModule.forbiddenActions.has(action)).toBe(true);
+      expect(GENESYS_FLOW_TYPE_RULES.commonModule.allowedActions.has(action)).toBe(false);
+    }
+  });
+
+  it('GEN-06: 4-stage validator validates isInput/isOutput flags in commonModule vs inboundCall/task scopes and rejects playHoldMusic in inqueueCall', () => {
+    const validCommonModuleYaml = `commonModule:
+  name: "Shared_Param_Check"
+  defaultLanguage: de-de
+  startUpRef: /commonModule/tasks/task[t_start]
+  variables:
+    - stringVariable:
+        name: CV_Input
+        initialValue:
+          noValue: true
+        isInput: true
+    - stringVariable:
+        name: CV_Output
+        initialValue:
+          noValue: true
+        isOutput: true
+  tasks:
+    - task:
+        name: "Start"
+        refId: t_start
+        actions:
+          - endTask:
+              name: "Return"
+`;
+    const validRes = validateArchyYaml(validCommonModuleYaml);
+    expect(validRes.isValid).toBe(true);
+    expect(validRes.errors).toEqual([]);
+
+    const inboundWithFlagsYaml = validCommonModuleYaml
+      .replace('commonModule:', 'inboundCall:')
+      .replace('/commonModule/tasks/task[t_start]', '/inboundCall/tasks/task[t_start]')
+      .replace('          - endTask:\n              name: "Return"', '          - disconnect:\n              name: "Done"');
+    const inboundFlagRes = validateArchyYaml(inboundWithFlagsYaml);
+    expect(inboundFlagRes.isValid).toBe(false);
+    expect(inboundFlagRes.errors.some((e) => e.code === 'UNSUPPORTED_VARIABLE_FLAG')).toBe(true);
+
+    const taskScopeWithFlagsYaml = `commonModule:
+  name: "Task_Flag_Invalid"
+  defaultLanguage: de-de
+  startUpRef: /commonModule/tasks/task[t_start]
+  tasks:
+    - task:
+        name: "Start"
+        refId: t_start
+        variables:
+          - stringVariable:
+              name: LocalVar
+              initialValue:
+                noValue: true
+              isInput: true
+        actions:
+          - endTask:
+              name: "Return"
+`;
+    const taskFlagRes = validateArchyYaml(taskScopeWithFlagsYaml);
+    expect(taskFlagRes.isValid).toBe(false);
+    expect(taskFlagRes.errors.some((e) => e.code === 'UNSUPPORTED_VARIABLE_FLAG')).toBe(true);
+
+    const invalidFlagTypeYaml = `commonModule:
+  name: "Bad_Flag_Value"
+  defaultLanguage: de-de
+  startUpRef: /commonModule/tasks/task[t_start]
+  variables:
+    - stringVariable:
+        name: CV_Bad
+        initialValue:
+          noValue: true
+        isInput: "yes"
+        extraProp: foo
+  tasks:
+    - task:
+        name: "Start"
+        refId: t_start
+        actions:
+          - endTask:
+              name: "Return"
+`;
+    const badFlagRes = validateArchyYaml(invalidFlagTypeYaml);
+    expect(badFlagRes.isValid).toBe(false);
+    expect(badFlagRes.errors.some((e) => e.code === 'INVALID_VARIABLE_FLAG')).toBe(true);
+    expect(badFlagRes.errors.some((e) => e.code === 'UNKNOWN_VARIABLE_PROPERTY')).toBe(true);
+
+    const legacyInqueuePlayHoldMusicYaml = `inqueueCall:
+  name: "Legacy_Hold"
+  defaultLanguage: de-de
+  startUpRef: /inqueueCall/tasks/task[t_start]
+  tasks:
+    - task:
+        name: "Start"
+        refId: t_start
+        actions:
+          - playHoldMusic:
+              name: "Legacy Hold"
+              audio:
+                tts: "Bitte warten"
+`;
+    const holdRes = validateArchyYaml(legacyInqueuePlayHoldMusicYaml);
+    expect(holdRes.isValid).toBe(false);
+    expect(holdRes.errors.some((e) => e.code === 'UNSUPPORTED_ARCHY_ACTION')).toBe(true);
+  });
+
+  it('GEN-06: validator blocks transferToAcd, transferToNumber, transferToVoicemail, disconnect, and createCallback in commonModule', () => {
+    const commonWithForbiddenYaml = `commonModule:
+  name: "Forbidden_Common_Actions"
+  defaultLanguage: de-de
+  startUpRef: /commonModule/tasks/task[t_start]
+  tasks:
+    - task:
+        name: "Start"
+        refId: t_start
+        actions:
+          - transferToAcd:
+              name: "Bad Queue"
+              targetQueue:
+                lit:
+                  name: "Q_Main"
+    - task:
+        name: "T2"
+        refId: t_two
+        actions:
+          - transferToNumber:
+              name: "Bad Number"
+              targetNumber:
+                lit: "+4930123456"
+    - task:
+        name: "T3"
+        refId: t_three
+        actions:
+          - transferToVoicemail:
+              name: "Bad VM"
+              targetQueue:
+                lit:
+                  name: "Q_VM"
+    - task:
+        name: "T4"
+        refId: t_four
+        actions:
+          - createCallback:
+              name: "Bad CB"
+              queue:
+                lit:
+                  name: "Q_CB"
+              callbackNumber:
+                exp: "Call.Ani"
+    - task:
+        name: "T5"
+        refId: t_five
+        actions:
+          - disconnect:
+              name: "Bad Disconnect"
+`;
+    const res = validateArchyYaml(commonWithForbiddenYaml);
+    expect(res.isValid).toBe(false);
+    const forbiddenIssues = res.errors.filter((e) => e.code === 'COMMON_MODULE_TRANSFER_FORBIDDEN');
+    expect(forbiddenIssues.length).toBe(5);
+  });
+
+  it('GEN-06: commonModule pipeline infers isInput/isOutput flags and guards forbidden transfer actions end-to-end', () => {
+    const entryA = makeModule('Entry_A', 'SECTION Start\n  EXECUTE Shared_Router\n  DISCONNECT\n');
+    const entryB = makeModule('Entry_B', 'SECTION Start\n  EXECUTE Shared_Router\n  DISCONNECT\n');
+    const entryC = makeModule('Entry_C', 'SECTION Start\n  EXECUTE Shared_Router\n  DISCONNECT\n');
+    const sharedRouter = makeModule(
+      'Shared_Router',
+      `
+SECTION Start
+  IF CV_Tier = "VIP" THEN
+    ASSIGN "GOLD" TO CV_Result
+  ELSE
+    ASSIGN "STD" TO CV_Result
+  END IF
+  QUEUE TO SKILLSET SK_VIP
+`
+    );
+
+    const ws = buildScriptWorkspace([entryA, entryB, entryC, sharedRouter]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+    const commonScript = res.scripts.find((s) => s.scriptNumber === 'Shared_Router');
+    expect(commonScript).toBeDefined();
+    expect(commonScript!.targetFlowType).toBe('commonModule');
+
+    // Variable input/output flags inferred & emitted in Archy YAML and FlowIR YAML
+    const tierVar = commonScript!.flowIR?.variables.find((v) => v.name === 'CV_Tier');
+    const resultVar = commonScript!.flowIR?.variables.find((v) => v.name === 'CV_Result');
+    expect(tierVar?.isInput).toBe(true);
+    expect(resultVar?.isOutput).toBe(true);
+    expect(commonScript!.archyYaml).toContain('isInput: true');
+    expect(commonScript!.archyYaml).toContain('isOutput: true');
+    const irYaml = renderArchyYamlFromFlowIR(commonScript!.flowIR!);
+    expect(irYaml).toContain('isInput: true');
+    expect(irYaml).toContain('isOutput: true');
+
+    // Forbidden transfer inside commonModule is surfaced as blocker warning & FlowIR error, while YAML stays guarded with endTask
+    expect(
+      commonScript!.warnings.some(
+        (w) => w.code === 'COMMON_MODULE_TRANSFER_FORBIDDEN' && w.severity === 'blocker'
+      )
+    ).toBe(true);
+    expect(
+      commonScript!.flowIR?.findings.some(
+        (f) => f.code === 'COMMON_MODULE_TRANSFER_FORBIDDEN' && f.severity === 'ERROR'
+      )
+    ).toBe(true);
+    expect(commonScript!.archyYaml).toContain('GENESYS-REGEL (commonModule)');
+    expect(commonScript!.archyYaml).toContain('- endTask:');
+    expect(commonScript!.archyYaml).not.toContain('- transferToAcd:');
+    expect(commonScript!.yamlValidation.isValid).toBe(true);
+    expect(validateArchyYaml(irYaml).isValid).toBe(true);
+    expect(commonScript!.readiness).toBe('HIGH');
+  });
+
+  it('GEN-07: computeMigrationEffort evaluates post-validation YAML/IR errors and keeps single/dual review risks at MEDIUM instead of inflating to HIGH', () => {
+    const baseMetrics = {
+      actionCount: 2,
+      subscriptCallCount: 0,
+      commonModuleCallCount: 0,
+      callTaskCount: 0,
+      skillsetCount: 1,
+      hasMultiSkillset: false,
+      backwardGotoCount: 0,
+      externalApiCount: 0,
+      oracleApiCount: 0,
+      flixcheckApiCount: 0,
+      callVariableCount: 0,
+      brokenLinkCount: 0,
+      prunedDeadPathCount: 0,
+      realExpressionCount: 0,
+      normalizedTargetCount: 0,
+    };
+    const validYaml = {
+      isValid: true,
+      verificationStatus: 'offline_heuristic_validated' as const,
+      requiresArchyCliVerification: false,
+      cliVerifyCommandHint: 'archy validate --file <flow>.yaml',
+      calibratedHotspots: [],
+      orgDependencies: [],
+      errors: [],
+      warnings: [],
+      stats: { lineCount: 10, taskCount: 1, actionCount: 2, variableCount: 0 },
+    };
+    const baseIrStats = {
+      nodeCount: 1,
+      transitionCount: 0,
+      variableCount: 0,
+      terminalNodeCount: 1,
+      decisionCount: 0,
+      switchCount: 0,
+      integrationCount: 0,
+    };
+    const emptyIrValidation = {
+      isValid: true,
+      errorCount: 0,
+      warningCount: 0,
+      infoCount: 0,
+      findings: [],
+      commentParityOk: true,
+      stats: baseIrStats,
+    };
+
+    // 1. Clean linear script -> LOW
+    const lowRes = computeMigrationEffort({
+      metrics: baseMetrics,
+      warnings: [],
+      irValidation: emptyIrValidation,
+      flowIR: { flowName: 'Linear', flowType: 'inboundCall', entryNodeId: 'n1', defaultLanguage: 'de-de', supportedLanguages: [], variables: [], nodes: [], transitions: [], findings: [] } as unknown as FlowIR,
+      yamlValidation: validYaml,
+    });
+    expect(lowRes.readiness).toBe('LOW');
+
+    // 2. Two review findings (VAR_USED_BEFORE_SET + DATE_COMPARISON_SEMANTIC_REVIEW) + IN_QUEUE_FLOW_REQUIRED -> MEDIUM (no inflation)
+    const medRes = computeMigrationEffort({
+      metrics: baseMetrics,
+      warnings: [
+        { code: 'IN_QUEUE_FLOW_REQUIRED', severity: 'warning', message: 'In-Queue erforderlich' },
+        { code: 'UNPROVEN_VARIABLE_SOURCE', severity: 'warning', message: 'Ungeprüfte Quelle' },
+      ],
+      irValidation: {
+        isValid: true,
+        errorCount: 0,
+        warningCount: 2,
+        infoCount: 0,
+        findings: [],
+        commentParityOk: true,
+        stats: baseIrStats,
+      },
+      flowIR: {
+        flowName: 'ReviewFlow',
+        flowType: 'inboundCall',
+        entryNodeId: 'n1',
+        defaultLanguage: 'de-de',
+        supportedLanguages: [],
+        variables: [],
+        nodes: [],
+        transitions: [],
+        findings: [
+          { id: 'f1', severity: 'WARN', code: 'VAR_USED_BEFORE_SET', message: 'Unproven var' },
+          { id: 'f2', severity: 'WARN', code: 'DATE_COMPARISON_SEMANTIC_REVIEW', message: 'Date check' },
+        ],
+      } as unknown as FlowIR,
+      yamlValidation: validYaml,
+      inQueueArchyYaml: 'inqueueCall:\n  name: "IQ"\n',
+      inQueueYamlValidation: validYaml,
+    });
+    expect(medRes.readiness).toBe('MEDIUM');
+    expect(medRes.readinessReasons.some((r) => r.includes('VAR_USED_BEFORE_SET'))).toBe(true);
+    expect(medRes.readinessReasons.some((r) => r.includes('DATE_COMPARISON_SEMANTIC_REVIEW'))).toBe(true);
+    expect(medRes.readinessReasons.some((r) => r.includes('IN_QUEUE_FLOW_REQUIRED'))).toBe(true);
+
+    // 3. Cumulative >= 4 distinct review findings -> HIGH
+    const cumulativeHighRes = computeMigrationEffort({
+      metrics: baseMetrics,
+      warnings: [
+        { code: 'POTENTIAL_BRANCH_FALLTHROUGH', severity: 'warning', message: 'Fallthrough' },
+        { code: 'WAIT_UNMAPPED_ACTIVE_PATH', severity: 'warning', message: 'Active wait' },
+      ],
+      irValidation: {
+        isValid: true,
+        errorCount: 0,
+        warningCount: 4,
+        infoCount: 0,
+        findings: [],
+        commentParityOk: true,
+        stats: baseIrStats,
+      },
+      flowIR: {
+        flowName: 'CumulativeFlow',
+        flowType: 'inboundCall',
+        entryNodeId: 'n1',
+        defaultLanguage: 'de-de',
+        supportedLanguages: [],
+        variables: [],
+        nodes: [],
+        transitions: [],
+        findings: [
+          { id: 'f1', severity: 'WARN', code: 'VAR_USED_BEFORE_SET', message: 'Unproven var' },
+          { id: 'f2', severity: 'WARN', code: 'DUPLICATE_HOLIDAY_LOGIC', message: 'Duplicate holiday' },
+          { id: 'f3', severity: 'WARN', code: 'MISSING_SUBFLOW_SOURCE', message: 'Missing subflow' },
+        ],
+      } as unknown as FlowIR,
+      yamlValidation: validYaml,
+    });
+    expect(cumulativeHighRes.readiness).toBe('HIGH');
+    expect(cumulativeHighRes.readinessReasons[0]).toContain('Kumulierte Review-/Redesign-Risiken');
+
+    // 4. In-Queue YAML validation error -> HIGH
+    const inQueueErrRes = computeMigrationEffort({
+      metrics: baseMetrics,
+      warnings: [{ code: 'IN_QUEUE_FLOW_REQUIRED', severity: 'warning', message: 'In-Queue' }],
+      irValidation: emptyIrValidation,
+      flowIR: { flowName: 'IQErr', flowType: 'inboundCall', entryNodeId: 'n1', defaultLanguage: 'de-de', supportedLanguages: [], variables: [], nodes: [], transitions: [], findings: [] } as unknown as FlowIR,
+      yamlValidation: validYaml,
+      inQueueArchyYaml: 'inqueueCall:\n  name: "Broken"\n',
+      inQueueYamlValidation: {
+        isValid: false,
+        verificationStatus: 'offline_validation_failed' as const,
+        requiresArchyCliVerification: false,
+        cliVerifyCommandHint: 'archy validate --file <flow>.yaml',
+        calibratedHotspots: [],
+        orgDependencies: [],
+        errors: [{ lineNumber: 2, code: 'MISSING_REQUIRED_FIELD', severity: 'error', message: 'Fehlt' }],
+        warnings: [],
+        stats: { lineCount: 2, taskCount: 0, actionCount: 0, variableCount: 0 },
+      },
+    });
+    expect(inQueueErrRes.readiness).toBe('HIGH');
+    expect(inQueueErrRes.readinessReasons.some((r) => r.includes('In-Queue-YAML-Validierungsfehler'))).toBe(true);
+  });
+
+  it('GEN-07: post-validation readiness updates dynamically on main & In-Queue YAML validation errors and reflects review findings end-to-end', () => {
+    const queueMod = makeModule(
+      'Queue_Effort_Flow',
+      `
+SECTION Start
+  GIVE MUSIC Hold_Music
+  WAIT 15
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+    const linearMod = makeModule(
+      'Linear_Effort_Flow',
+      `
+SECTION Start
+  GIVE RAN Welcome_Prompt
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+    const reviewMod = makeModule(
+      'Review_Medium_Flow',
+      `
+SECTION Start
+  IF CV_CustomerTier = "VIP" THEN
+    GIVE RAN Vip_Prompt
+  ELSE
+    GIVE RAN Std_Prompt
+  END IF
+  QUEUE TO SKILLSET Support_Queue
+`
+    );
+
+    const ws = buildScriptWorkspace([queueMod, linearMod, reviewMod]);
+    const res = translateAvayaWorkspaceToGenesys(ws);
+    const qScript = res.scripts.find((s) => s.cleanName.includes('Queue_Effort_Flow'))!;
+    const lScript = res.scripts.find((s) => s.cleanName.includes('Linear_Effort_Flow'))!;
+    const rScript = res.scripts.find((s) => s.cleanName.includes('Review_Medium_Flow'))!;
+
+    // Initially valid In-Queue flow -> MEDIUM (not HIGH), linear -> LOW, review flow -> MEDIUM
+    expect(qScript.readiness).toBe('MEDIUM');
+    expect(qScript.readinessReasons.some((r) => r.includes('IN_QUEUE_FLOW_REQUIRED'))).toBe(true);
+    expect(lScript.readiness).toBe('LOW');
+    expect(rScript.readiness).toBe('MEDIUM');
+
+    // Invalidate In-Queue YAML -> validateScriptArchyYamls escalates qScript readiness to HIGH
+    qScript.inQueueArchyYaml = 'inqueueCall:\n  name: "Broken_IQ"\n';
+    validateScriptArchyYamls(qScript);
+    expect(qScript.readiness).toBe('HIGH');
+    expect(qScript.readinessReasons.some((r) => r.includes('In-Queue-YAML-Validierungsfehler'))).toBe(true);
+
+    // Invalidate main YAML on linear script -> validateScriptArchyYamls escalates lScript readiness to HIGH
+    lScript.archyYaml = 'inboundCall:\n  name: "Broken_Main"\n';
+    validateScriptArchyYamls(lScript);
+    expect(lScript.readiness).toBe('HIGH');
+    expect(lScript.readinessReasons.some((r) => r.includes('Haupt-YAML-Validierungsfehler'))).toBe(true);
+  });
+
+  it('GEN-08: exportAllArchyYamlsZipBlob includes secret-redacted admin-prerequisites.json and references it in README.md', async () => {
+    const mod = makeModule(
+      'Prereq_Flow',
+      `
+SECTION Start
+  ASSIGN "flix-secret-live-999" TO gv_api_key
+  SEND REQUEST FlixCheck_HDX, "https://api.flixcheck.com/user/v7/checks"
+  GET RESPONSE FlixCheck_HDX, CV_resp
+  IF CV_resp = "ERR" THEN
+    DISCONNECT
+  END IF
+  GIVE MUSIC Hold_Music_DE
+  WAIT 15
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([mod]));
+    const prereqDoc = buildGenesysAdminPrerequisitesExport(res);
+
+    expect(prereqDoc.schemaVersion).toBe('1.0');
+    expect(prereqDoc.counts.inQueueCompanionFlows).toBe(1);
+    expect(prereqDoc.counts.adminObjects).toBeGreaterThan(0);
+    expect(prereqDoc.adminChecklist.some((item) => item.objectType === 'Queue')).toBe(true);
+    expect(prereqDoc.adminChecklist.some((item) => item.objectType === 'In-Queue Call Flow')).toBe(true);
+    expect(prereqDoc.detectedPatterns.some((p) => p.patternId === 'inqueue_hold_music')).toBe(true);
+    expect(JSON.stringify(prereqDoc)).not.toContain('flix-secret-live-999');
+
+    const zipBlob = await exportAllArchyYamlsZipBlob(res);
+    const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+    const prereqEntry = zip.file('admin-prerequisites.json');
+    expect(prereqEntry).toBeTruthy();
+
+    const prereqJsonText = await prereqEntry!.async('string');
+    expect(prereqJsonText).not.toContain('flix-secret-live-999');
+    const parsedZipPrereq = JSON.parse(prereqJsonText);
+    expect(parsedZipPrereq.schemaVersion).toBe('1.0');
+    expect(parsedZipPrereq.counts.adminObjects).toBe(prereqDoc.counts.adminObjects);
+
+    const readmeText = await zip.file('README.md')!.async('string');
+    expect(readmeText).toContain('admin-prerequisites.json');
+    expect(readmeText).toContain('In-Queue Begleit-Flows');
+    expect(readmeText).not.toContain('flix-secret-live-999');
+  });
+
+  it('GEN-08: generateInteractiveCallflowHtml includes Read-Only Holiday notice, In-Queue validation status, and { flowIR } wrapper', () => {
+    const mod = makeModule(
+      'Html_Parity_Flow',
+      `
+SECTION Start
+  GIVE MUSIC Wait_Music
+  WAIT 10
+  QUEUE TO SKILLSET Support_Queue
+`
+    );
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([mod]));
+    const script = res.scripts[0];
+    const prereq = buildGenesysAdminPrerequisitesExport(res);
+    const graph = parseCallflowGraph('flowchart TD\nA[Start] --> B[End]');
+
+    const html = generateInteractiveCallflowHtml('GEN-08 Parity', '<svg></svg>', graph, 'dark', {
+      genesysProfiles: {
+        'strict-review': {
+          profileKey: 'strict-review',
+          modeLabel: 'Strict Holiday Review',
+          generatedAt: res.generatedAt,
+          overallReadiness: res.overallReadiness,
+          compatibilityStubMode: false,
+          resolvedTargetEnabled: false,
+          holidayLookupTarget: 'dataAction',
+          summary: {
+            totalScripts: res.summary.totalScripts,
+            lowCount: res.summary.lowCount,
+            mediumCount: res.summary.mediumCount,
+            highCount: res.summary.highCount,
+            commonModuleCount: res.summary.commonModuleCount,
+            yamlValidScriptCount: res.summary.yamlValidScriptCount,
+            yamlErrorCount: res.summary.yamlErrorCount,
+            totalIrFindings: res.summary.totalIrFindings,
+            totalWarnings: res.summary.totalWarnings,
+            backwardGotoScripts: res.summary.backwardGotoScripts,
+            multiSkillsetScripts: res.summary.multiSkillsetScripts,
+            brokenLinks: res.summary.brokenLinks,
+            totalPrunedDeadPaths: res.summary.totalPrunedDeadPaths,
+            totalNormalizedTargets: res.summary.totalNormalizedTargets,
+          },
+          masterGenesysMermaid: res.masterGenesysMermaid,
+          adminPrerequisites: prereq,
+          scripts: [
+            {
+              viewKey: `script:${script.scriptNumber}`,
+              cleanName: script.cleanName,
+              scriptNumber: script.scriptNumber,
+              fileName: script.fileName,
+              targetFlowType: script.targetFlowType,
+              archyFilename: script.archyFilename,
+              readiness: script.readiness,
+              readinessReasons: script.readinessReasons,
+              yamlValid: script.yamlValidation.isValid,
+              yamlErrorCount: script.yamlValidation.errors.length,
+              branchNodeCount: script.migrationGraph.diagnostics.branchNodeCount,
+              prunedDeadPathCount: script.metrics.prunedDeadPathCount,
+              inQueueArchyFilename: script.inQueueArchyFilename,
+              inQueueYamlValid: script.inQueueYamlValidation?.isValid ?? true,
+              inQueueYamlErrorCount: script.inQueueYamlValidation?.errors.length ?? 0,
+            },
+          ],
+        },
+      },
+    });
+
+    expect(html).toContain('Read-Only-Ansicht (HTML-Snapshot)');
+    expect(html).toContain('In-Queue Begleit-Flow (');
+    expect(html).toContain('In-Queue Begleit-Flows:');
+    expect(html).toContain('JSON.stringify({ flowIR: parsedIr }, null, 2)');
+    expect(html).toContain('admin-prerequisites.json');
+  });
+
+  it('GEN-09: extracts sequential post-QUEUE TO SKILLSET wait steps before pruneDeadPaths without losing them', () => {
+    const postQueueMod = makeModule(
+      'Post_Queue_Linear',
+      `
+SECTION Start
+  GIVE RAN Greeting_1001
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  GIVE RAN Still_Waiting_1002
+  ASSIGN 80 TO PRIORITY
+  OFFER CALLBACK Sales_Callback
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([postQueueMod]));
+    const script = res.scripts[0];
+
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.inQueueYamlValidation?.isValid).toBe(true);
+    expect(script.metrics.prunedDeadPathCount).toBe(0);
+
+    const segments = script.migrationGraph.diagnostics.inQueueSegments || [];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].hasComplexLogicReview).toBe(false);
+    expect(segments[0].steps.map((s) => s.kind)).toEqual([
+      'playHoldMusic',
+      'delay',
+      'playAudio',
+      'setPriority',
+      'createCallback',
+    ]);
+
+    const mainQueueStep = script.migrationGraph.tasks[0].steps.find(
+      (s) => s.kind === 'transferToAcd'
+    );
+    expect(mainQueueStep?.inQueueSegment?.steps).toHaveLength(5);
+    expect(script.flowIR.meta.inQueueSegments?.[0]?.steps).toHaveLength(5);
+
+    expect(script.warnings.some((w) => w.code === 'IN_QUEUE_FLOW_REQUIRED')).toBe(true);
+    expect(script.warnings.some((w) => w.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW')).toBe(false);
+    expect(script.flowIR.findings.some((f) => f.code === 'WAIT_SOURCE_ONLY_HINT')).toBe(false);
+
+    expect(script.inQueueArchyYaml).toBeDefined();
+    expect(script.inQueueArchyYaml).toContain('holdMusic:');
+    expect(script.inQueueArchyYaml).toContain('playAudio:');
+    expect(script.inQueueArchyYaml).toContain('Prompt.Still_Waiting_1002');
+    expect(script.inQueueArchyYaml).toContain('setPriority:');
+    expect(script.inQueueArchyYaml).toContain('lit: 80');
+    expect(script.inQueueArchyYaml).toContain('createCallback:');
+    expect(script.inQueueArchyYaml).toContain('Sales_Callback');
+    expect(validateArchyYaml(script.inQueueArchyYaml || '').isValid).toBe(true);
+  });
+
+  it('GEN-09: follows queue-related GOTO wait-loop continuations after QUEUE TO SKILLSET safely', () => {
+    const gotoWaitLoopMod = makeModule(
+      'Post_Queue_Goto_Loop',
+      `
+SECTION Start
+  GIVE RAN Welcome_1001
+  QUEUE TO SKILLSET Support_DE
+  GOTO Wait_Loop
+SECTION Wait_Loop
+  GIVE MUSIC Hold_Support
+  WAIT 20
+  GIVE RAN Queue_Update
+  GOTO Wait_Loop
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([gotoWaitLoopMod]));
+    const script = res.scripts[0];
+
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.inQueueYamlValidation?.isValid).toBe(true);
+    expect(script.metrics.prunedDeadPathCount).toBe(0);
+    // Followed Wait_Loop must NOT be reported as a discarded dead unreachable task
+    expect(script.flowIR.findings.some((f) => f.code === 'UNREACHABLE_TASK_PRUNED')).toBe(false);
+    expect(script.flowIR.findings.some((f) => f.code === 'WAIT_SOURCE_ONLY_HINT')).toBe(false);
+
+    const segments = script.migrationGraph.diagnostics.inQueueSegments || [];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].hasComplexLogicReview).toBe(false);
+    expect(segments[0].followedSections).toEqual(['Wait_Loop']);
+    expect(segments[0].steps.map((s) => s.kind)).toEqual([
+      'playHoldMusic',
+      'delay',
+      'playAudio',
+      'loop',
+    ]);
+    expect(script.inQueueArchyYaml).toContain('holdMusic:');
+    expect(script.inQueueArchyYaml).toContain('Prompt.Queue_Update');
+    expect(script.inQueueArchyYaml).toContain('loop:');
+    expect(validateArchyYaml(script.inQueueArchyYaml || '').isValid).toBe(true);
+  });
+
+  it('GEN-09: flags ambiguous/complex post-queue branching conservatively with IN_QUEUE_COMPLEX_LOGIC_REVIEW instead of false automation', () => {
+    const complexPostQueueMod = makeModule(
+      'Post_Queue_Complex_Review',
+      `
+ASSIGN "0" TO LV_RetryCount
+SECTION Start
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  IF LV_RetryCount = "2" THEN
+    TRANSFER TO +4930123456
+  ELSE
+    SEND REQUEST Oracle_Check_Wait
+  END IF
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([complexPostQueueMod]));
+    const script = res.scripts[0];
+
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.inQueueYamlValidation?.isValid).toBe(true);
+
+    const segments = script.migrationGraph.diagnostics.inQueueSegments || [];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].hasComplexLogicReview).toBe(true);
+    // Preceding safe wait steps are preserved, complex IF/TRANSFER/Oracle branch is NOT auto-converted
+    expect(segments[0].steps.map((s) => s.kind)).toEqual(['playHoldMusic', 'delay']);
+    expect(script.warnings.some((w) => w.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW')).toBe(true);
+    expect(
+      script.flowIR.findings.some((f) => f.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW')
+    ).toBe(true);
+    expect(script.irValidation.commentParityOk).toBe(true);
+    expect(script.archyYaml).toContain('OFFENE MIGRATIONSFRAGE');
+    expect(script.inQueueArchyYaml).toContain('IN_QUEUE_COMPLEX_LOGIC_REVIEW');
+    expect(script.inQueueArchyYaml).not.toContain('transferToNumber:');
+    expect(script.inQueueArchyYaml).not.toContain('callDataAction:');
+    expect(script.readiness).toBe('MEDIUM');
+
+    // Unmapped dynamic WAIT after QUEUE TO SKILLSET also triggers review instead of silent dead-path hint
+    const dynamicWaitMod = makeModule(
+      'Post_Queue_Dynamic_Wait',
+      `
+SECTION Start
+  QUEUE TO SKILLSET Support_DE
+  WAIT LV_CustomWaitSec
+`
+    );
+    const dynScript = translateAvayaWorkspaceToGenesys(
+      buildScriptWorkspace([dynamicWaitMod])
+    ).scripts[0];
+    expect(
+      dynScript.flowIR.findings.some((f) => f.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW')
+    ).toBe(true);
+    expect(dynScript.flowIR.findings.some((f) => f.code === 'WAIT_SOURCE_ONLY_HINT')).toBe(false);
+  });
+
+  it('GEN-09: continues pruning defensive DISCONNECT after QUEUE TO SKILLSET and dead code after DISCONNECT', () => {
+    const deadAfterDisconnectMod = makeModule(
+      'Dead_After_Disconnect',
+      `
+SECTION Start
+  GIVE RAN Welcome_1001
+  DISCONNECT
+  GIVE MUSIC Dead_Hold_Music
+  WAIT 30
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([deadAfterDisconnectMod]));
+    const script = res.scripts[0];
+
+    expect(script.metrics.prunedDeadPathCount).toBe(2);
+    expect(script.migrationGraph.diagnostics.inQueueSegments).toBeUndefined();
+    expect(script.warnings.some((w) => w.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW')).toBe(false);
+    expect(script.flowIR.findings.some((f) => f.code === 'WAIT_SOURCE_ONLY_HINT')).toBe(true);
+  });
+
+  it('GEN-10: generates structured loop-based inqueueCall YAML with paired WAIT duration, playAudio, setPriority, and post-loop createCallback exit', () => {
+    const postQueueMod = makeModule(
+      'GEN10_Structured_Loop',
+      `
+SECTION Start
+  GIVE RAN Greeting_1001
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  GIVE RAN Still_Waiting_1002
+  ASSIGN 80 TO PRIORITY
+  OFFER CALLBACK Sales_Callback
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([postQueueMod]));
+    const script = res.scripts[0];
+    const inqYaml = script.inQueueArchyYaml || '';
+
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.inQueueYamlValidation?.isValid).toBe(true);
+    expect(validateArchyYaml(inqYaml).isValid).toBe(true);
+
+    // Loop wrapper with maxLoopCount and paired WAIT duration inside holdMusic
+    expect(inqYaml).toContain('- loop:');
+    expect(inqYaml).toContain('maxLoopCount: 5');
+    expect(inqYaml).toContain('# WAIT-Takt: Avaya WAIT 15s');
+    expect(inqYaml).toContain('- holdMusic:');
+    expect(inqYaml).toContain('seconds: 15');
+    expect(inqYaml).toContain('- playAudio:');
+    expect(inqYaml).toContain('Prompt.Still_Waiting_1002');
+    expect(inqYaml).toContain('- setPriority:');
+    expect(inqYaml).toContain('lit: 80');
+
+    // Trailing createCallback is placed as post-loop exit after loop.actions with success->disconnect
+    const loopIdx = inqYaml.indexOf('          - loop:');
+    const exitCommentIdx = inqYaml.indexOf('# Post-Loop Exit');
+    const cbIdx = inqYaml.indexOf('          - createCallback:');
+    expect(loopIdx).toBeGreaterThan(-1);
+    expect(exitCommentIdx).toBeGreaterThan(loopIdx);
+    expect(cbIdx).toBeGreaterThan(exitCommentIdx);
+    expect(inqYaml).toContain('name: "Sales_Callback"');
+    expect(inqYaml).toContain('- disconnect:');
+    // Set Priority remains inside In-Queue flow, not emitted as standalone action in Inbound flow
+    expect(script.archyYaml).not.toContain('setPriority:');
+  });
+
+  it('GEN-10: places GOTO wait-loop steps inside loop without inventing synthetic exits on complex review flows', () => {
+    const gotoWaitLoopMod = makeModule(
+      'GEN10_Goto_Loop',
+      `
+SECTION Start
+  QUEUE TO SKILLSET Support_DE
+  GOTO Wait_Loop
+SECTION Wait_Loop
+  GIVE MUSIC Hold_Support
+  WAIT 20
+  GIVE RAN Queue_Update
+  GOTO Wait_Loop
+`
+    );
+
+    const gotoRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([gotoWaitLoopMod]));
+    const gotoYaml = gotoRes.scripts[0].inQueueArchyYaml || '';
+    expect(gotoRes.scripts[0].inQueueYamlValidation?.isValid).toBe(true);
+    expect(gotoYaml).toContain('          - loop:');
+    expect(gotoYaml).toContain('                - holdMusic:');
+    expect(gotoYaml).toContain('seconds: 20');
+    expect(gotoYaml).toContain('                - playAudio:');
+    expect(gotoYaml).toContain('Prompt.Queue_Update');
+    // No synthetic disconnect or callback invented when none exists in Avaya source
+    expect(gotoYaml).not.toContain('- disconnect:');
+    expect(gotoYaml).not.toContain('- createCallback:');
+
+    const complexPostQueueMod = makeModule(
+      'GEN10_Complex_Review',
+      `
+ASSIGN "0" TO LV_RetryCount
+SECTION Start
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  IF LV_RetryCount = "2" THEN
+    TRANSFER TO +4930123456
+  END IF
+`
+    );
+
+    const complexRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([complexPostQueueMod]));
+    const complexYaml = complexRes.scripts[0].inQueueArchyYaml || '';
+    expect(complexRes.scripts[0].inQueueYamlValidation?.isValid).toBe(true);
+    expect(complexYaml).toContain('# OFFENE MIGRATIONSFRAGE (IN_QUEUE_COMPLEX_LOGIC_REVIEW)');
+    expect(complexYaml).toContain('          - loop:');
+    expect(complexYaml).toContain('seconds: 15');
+    expect(complexYaml).not.toContain('- disconnect:');
+    expect(complexYaml).not.toContain('transferToNumber:');
+  });
+
+  it('GEN-10: removes inline wait nodes from Inbound Mermaid main path and renders structured GC_INQUEUE_COMPANION subgraph', () => {
+    const preAndPostHoldMod = makeModule(
+      'GEN10_Mermaid_Clean',
+      `
+SECTION Start
+  GIVE RAN Welcome_1001
+  GIVE MUSIC Pre_Hold_Music
+  WAIT 10
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Post_Hold_Music
+  WAIT 15
+  GIVE RAN Still_Waiting_1002
+  ASSIGN 75 TO PRIORITY
+  OFFER CALLBACK Sales_Callback
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([preAndPostHoldMod]));
+    const script = res.scripts[0];
+    const mmd = script.genesysMermaid;
+
+    // Inbound main path must NOT contain inline playHoldMusic or delay nodes
+    expect(mmd).not.toContain('Hold Music (In-Queue):');
+    expect(mmd).not.toContain('Delay (In-Queue):');
+
+    // Companion In-Queue subgraph must render structured loop, steps, and post-loop callback exit
+    expect(mmd).toContain('subgraph GC_INQUEUE_COMPANION["Begleit-Flow: In-Queue Call Flow"]');
+    expect(mmd).toContain('GC_INQ_FLOW(["In-Queue Call Flow:');
+    expect(mmd).toContain('GC_INQ_LOOP_');
+    expect(mmd).toContain('Hold Music: Pre_Hold_Music (WAIT 10s)');
+    expect(mmd).toContain('Hold Music: Post_Hold_Music (WAIT 15s)');
+    expect(mmd).toContain('Play Audio: Prompt.Still_Waiting_1002');
+    expect(mmd).toContain('Set Priority: 75');
+    expect(mmd).toContain('Create Callback: Sales_Callback (Call.Ani)');
+    expect(mmd).toContain('Disconnect (Callback Created)');
+
+    // Graph parser compatibility + metadata integrity
+    const parsed = parseCallflowGraph(mmd);
+    expect(parsed.nodes.size).toBeGreaterThan(0);
+    expect(parsed.edges.length).toBeGreaterThan(0);
+    expect(script.genesysNodeMetaById?.GC_INQ_FLOW?.flowType).toBe('inqueueCall');
+    expect(script.genesysNodeMetaById?.GC_INQ_FLOW?.inQueuePhase).toBe(true);
+    const mainHoldMeta = Object.values(script.genesysNodeMetaById || {}).filter(
+      (m) => (m.kind === 'playHoldMusic' || m.kind === 'delay') && !m.nodeId.startsWith('GC_INQ_')
+    );
+    expect(mainHoldMeta).toHaveLength(0);
+  });
 });
 
+describe('GEN-11 & GEN-12: 4-Class Backward GOTO Loops & PriorityMappingPolicy', () => {
+  it('GEN-11: lifts real body statements into structured_single_entry_loop and dtmf_retry_loop without dummy LOOP_RETRY_STEP and renders loop body in Mermaid', () => {
+    const structuredMod = makeModule(
+      'GEN11_Structured_And_Dtmf_Loop',
+      `
+SECTION Pin_Entry
+  GIVE RAN Enter_Pin_Prompt
+  COLLECT 4 DIGITS INTO LV_Pin
+  IF LV_Pin = "0000" THEN
+    GIVE RAN Invalid_Pin_Prompt
+    GOTO Pin_Entry
+  END IF
+  QUEUE TO SKILLSET VIP_Service
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([structuredMod]));
+    const script = res.scripts[0];
+
+    // No dummy LOOP_RETRY_STEP or "Wiederhole Abschnitt" anywhere
+    expect(script.archyYaml).not.toContain('Wiederhole Abschnitt');
+    expect(script.actions.some((a) => a.avayaCommand === 'LOOP_RETRY_STEP')).toBe(false);
+
+    // Classified as dtmf_retry_loop with real body statements
+    const loopAct = script.actions.find((a) => a.kind === 'loop');
+    expect(loopAct).toBeDefined();
+    expect(loopAct?.loopClass).toBe('dtmf_retry_loop');
+    expect(loopAct?.hasUnstructuredCycle).toBeFalsy();
+
+    // YAML contains loop with real playAudio & collectInput inside loop.actions and transferToAcd after loop
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.archyYaml).toContain('- loop:');
+    expect(script.archyYaml).toContain('collectInput:');
+    expect(script.archyYaml).toContain('transferToAcd:');
+
+    // FlowIR renderArchyYamlFromFlowIR also renders real loop.actions and passes comment parity
+    const irRendered = renderArchyYamlFromFlowIR(script.flowIR);
+    expect(irRendered).toContain('- loop:');
+    expect(irRendered).toContain('collectInput:');
+    expect(verifyFlowIRCommentParity(script.flowIR).isSynchronized).toBe(true);
+
+    // Mermaid renders loop node + Schleifenkoerper + dashed repeat edge + Nach Loop / Exit
+    expect(script.genesysMermaid).toContain('dtmf_retry_loop');
+    expect(script.genesysMermaid).toContain('Schleifenkoerper');
+    expect(script.genesysMermaid).toContain('Wiederholen (max 5)');
+    expect(script.genesysMermaid).toContain('Nach Loop / Exit');
+  });
+
+  it('GEN-11: flags cross-section or multi-entry backward GOTO cycles as unstructured_cycle with UNSTRUCTURED_GOTO_CYCLE error/blocker and empty body', () => {
+    const unstructuredMod = makeModule(
+      'GEN11_Unstructured_CrossSection_Cycle',
+      `
+SECTION Entry_A
+  GIVE RAN Welcome_100
+  GOTO Step_B
+SECTION Step_B
+  GIVE RAN Info_200
+  GOTO Entry_A
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([unstructuredMod]));
+    const script = res.scripts[0];
+
+    // Classified as unstructured_cycle with UNSTRUCTURED_GOTO_CYCLE finding (ERROR) & blocker warning
+    expect(
+      script.warnings.some(
+        (w) => w.code === 'UNSTRUCTURED_GOTO_CYCLE' && w.severity === 'blocker'
+      )
+    ).toBe(true);
+    expect(
+      script.flowIR.findings.some(
+        (f) => f.code === 'UNSTRUCTURED_GOTO_CYCLE' && f.severity === 'ERROR'
+      )
+    ).toBe(true);
+    expect(script.irValidation.errorCount).toBeGreaterThan(0);
+    expect(script.readiness).toBe('HIGH');
+    expect(
+      script.readinessReasons.some((r) => r.includes('UNSTRUCTURED_GOTO_CYCLE'))
+    ).toBe(true);
+
+    // Loop has empty actions: [] instead of fake dummy playAudio
+    expect(script.archyYaml).toContain('UNSTRUCTURED_GOTO_CYCLE');
+    expect(script.archyYaml).not.toContain('Wiederhole Abschnitt');
+    expect(script.yamlValidation.isValid).toBe(true);
+    expect(script.genesysMermaid).toContain('Loop (UNSTRUCTURED CYCLE)');
+  });
+
+  it('GEN-12: supports raw_with_mandatory_review (default with PRIORITY_SCALE_REVIEW) and inverted_linear priority mapping policies', () => {
+    const prioMod = makeModule(
+      'GEN12_Priority_Policy',
+      `
+SECTION Main
+  IF CLID = "+4989123456" THEN
+    ASSIGN 2 TO PRIORITY
+  ELSE
+    ASSIGN 10 TO PRIORITY
+  END IF
+  GOTO Route_Target
+SECTION Route_Target
+  QUEUE TO SKILLSET Premium_Service
+  GIVE MUSIC Hold_100
+  WAIT 20
+  ASSIGN 1 TO PRIORITY
+`
+    );
+
+    // 1. Default policy: raw_with_mandatory_review
+    const rawRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([prioMod]));
+    const rawScript = rawRes.scripts[0];
+
+    expect(rawRes.priorityMappingPolicy?.mode).toBe('raw_with_mandatory_review');
+    expect(rawScript.warnings.some((w) => w.code === 'PRIORITY_SCALE_REVIEW')).toBe(true);
+    expect(
+      rawScript.flowIR.findings.some(
+        (f) => f.code === 'PRIORITY_SCALE_REVIEW' && f.severity === 'WARN'
+      )
+    ).toBe(true);
+    expect(
+      rawScript.readinessReasons.some((r) => r.includes('PRIORITY_SCALE_REVIEW'))
+    ).toBe(true);
+
+    // Pre-queue priority (2 from IF branch) propagated across SECTION fallthrough/GOTO to transferToAcd.priority
+    expect(rawScript.archyYaml).toContain('transferToAcd:');
+    expect(rawScript.archyYaml).toMatch(/priority:\s+lit:\s+2/);
+    expect(rawScript.archyYaml).toContain('PRIORITY_SCALE_REVIEW');
+
+    // Post-queue priority (1 after QUEUE TO SKILLSET) is ONLY in inQueueArchyYaml loop, without duplicate pre-queue initialPriority
+    expect(rawScript.inQueueArchyYaml).toBeDefined();
+    const inQueueSetPrioMatches =
+      rawScript.inQueueArchyYaml?.match(/^\s*-\s+setPriority:/gm) || [];
+    expect(inQueueSetPrioMatches).toHaveLength(1);
+    expect(rawScript.inQueueArchyYaml).toMatch(/priority:\s+lit:\s+1/);
+    expect(rawScript.yamlValidation.isValid).toBe(true);
+    expect(rawScript.inQueueYamlValidation?.isValid).toBe(true);
+
+    // 2. Opt-in policy: inverted_linear (Avaya 1..100 -> Genesys 100..1)
+    const invRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([prioMod]), {
+      priorityMappingPolicy: {
+        mode: 'inverted_linear',
+        avayaScaleMax: 100,
+        genesysScaleMax: 100,
+      },
+    });
+    const invScript = invRes.scripts[0];
+
+    expect(invRes.priorityMappingPolicy?.mode).toBe('inverted_linear');
+    expect(invScript.warnings.some((w) => w.code === 'PRIORITY_SCALE_REVIEW')).toBe(false);
+    expect(
+      invScript.flowIR.findings.some((f) => f.code === 'PRIORITY_SCALE_REVIEW')
+    ).toBe(false);
+
+    // Avaya 2 -> Genesys 99 on Inbound transferToAcd.priority; Avaya 1 -> Genesys 100 in In-Queue loop
+    expect(invScript.archyYaml).toMatch(/priority:\s+lit:\s+99/);
+    expect(invScript.archyYaml).toContain('[inverted_linear: Avaya 2 -> Genesys 99]');
+    expect(invScript.inQueueArchyYaml).toMatch(/priority:\s+lit:\s+100/);
+    expect(invScript.inQueueArchyYaml).toContain('[inverted_linear: Avaya 1 -> Genesys 100]');
+    expect(invScript.yamlValidation.isValid).toBe(true);
+    expect(invScript.inQueueYamlValidation?.isValid).toBe(true);
+  });
+});
+
+describe('GEN-13: Parameterized Language, Prompt, Telephony & Division Model', () => {
+  it('GEN-13: maps SET LANGUAGE aliases, emits supportedLanguages block, and raises UNMAPPED_LANGUAGE_CODE on unknown languages', () => {
+    const langMod = makeModule(
+      'GEN13_Lang_Flow',
+      `
+SECTION Start
+  SET LANGUAGE "FRENCH"
+  GIVE RAN Welcome_FR
+  SET LANGUAGE "klingon"
+  GIVE RAN Welcome_Fallback
+  QUEUE TO SKILLSET International_Desk
+`
+    );
+
+    const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([langMod]), {
+      defaultLanguage: 'en-us',
+    });
+    const script = res.scripts[0];
+
+    expect(res.defaultLanguage).toBe('en-us');
+    expect(script.flowIR.meta.defaultLanguage).toBe('en-us');
+    expect(script.flowIR.meta.supportedLanguages).toContain('en-us');
+    expect(script.flowIR.meta.supportedLanguages).toContain('fr-fr');
+
+    // Main YAML and FlowIR YAML contain defaultLanguage and supportedLanguages block
+    expect(script.archyYaml).toContain('defaultLanguage: en-us');
+    expect(script.archyYaml).toContain('supportedLanguages:');
+    expect(script.archyYaml).toContain('en-us:\n      defaultLanguageSkill:\n        noValue: true');
+    expect(script.archyYaml).toContain('fr-fr:\n      defaultLanguageSkill:\n        noValue: true');
+    expect(script.yamlValidation.isValid).toBe(true);
+
+    const irYaml = renderArchyYamlFromFlowIR(script.flowIR);
+    expect(irYaml).toContain('defaultLanguage: en-us');
+    expect(irYaml).toContain('supportedLanguages:');
+    expect(irYaml).toContain('fr-fr:');
+    expect(validateArchyYaml(irYaml).isValid).toBe(true);
+
+    // Unknown language "klingon" triggers UNMAPPED_LANGUAGE_CODE warning + FlowIR finding + fallback to defaultLanguage (en-us)
+    expect(
+      script.warnings.some((w) => w.code === 'UNMAPPED_LANGUAGE_CODE' && w.severity === 'warning')
+    ).toBe(true);
+    expect(
+      script.flowIR.findings.some(
+        (f) => f.code === 'UNMAPPED_LANGUAGE_CODE' && f.severity === 'WARN'
+      )
+    ).toBe(true);
+    expect(script.archyYaml).toContain('UNMAPPED_LANGUAGE_CODE');
+    expect(script.archyYaml).toContain('lit: "en-us"');
+    expect(verifyFlowIRCommentParity(script.flowIR).isSynchronized).toBe(true);
+    expect(
+      script.readinessReasons.some((r) => r.includes('UNMAPPED_LANGUAGE_CODE'))
+    ).toBe(true);
+  });
+
+  it('GEN-13: emits division when targetDivision is configured and omits it by default', () => {
+    const divMod = makeModule(
+      'GEN13_Division_Flow',
+      `
+SECTION Start
+  GIVE RAN Welcome_1001
+  QUEUE TO SKILLSET Sales_DE
+  GIVE MUSIC Hold_DE
+  WAIT 15
+`
+    );
+
+    // 1. Default: no division emitted
+    const defaultRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([divMod]));
+    const defaultScript = defaultRes.scripts[0];
+    expect(defaultScript.archyYaml).not.toContain('  division:');
+    expect(defaultScript.inQueueArchyYaml).not.toContain('  division:');
+
+    // 2. Configured targetDivision: emitted in main YAML, In-Queue YAML, and FlowIR YAML
+    const divRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([divMod]), {
+      targetDivision: 'DACH_Production',
+    });
+    const divScript = divRes.scripts[0];
+    expect(divRes.targetDivision).toBe('DACH_Production');
+    expect(divScript.archyYaml).toContain('  division: "DACH_Production"');
+    expect(divScript.inQueueArchyYaml).toContain('  division: "DACH_Production"');
+    expect(divScript.yamlValidation.isValid).toBe(true);
+    expect(divScript.inQueueYamlValidation?.isValid).toBe(true);
+
+    const irYaml = renderArchyYamlFromFlowIR(divScript.flowIR);
+    expect(irYaml).toContain('  division: "DACH_Production"');
+    expect(validateArchyYaml(irYaml).isValid).toBe(true);
+  });
+
+  it('GEN-13: supports audioBindingMode user_prompt_ref and tts_placeholder across playAudio, collectInput, and holdMusic', () => {
+    const audioMod = makeModule(
+      'GEN13_Audio_Binding',
+      `
+SECTION Start
+  GIVE RAN Welcome_Greeting_DE
+  GIVE MUSIC Hold_Music_Main
+  WAIT 15
+  COLLECT 4 DIGITS INTO LV_Pin
+  QUEUE TO SKILLSET Service_DE
+`
+    );
+
+    // 1. Default tts_placeholder
+    const ttsRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([audioMod]));
+    const ttsScript = ttsRes.scripts[0];
+    expect(ttsRes.audioBindingMode).toBe('tts_placeholder');
+    expect(ttsScript.archyYaml).toContain('tts: "Ansage Prompt.Welcome_Greeting_DE"');
+    expect(ttsScript.inQueueArchyYaml).toContain(
+      'tts: "Wartemusik Hold_Music_Main — Bitte haben Sie einen Moment Geduld."'
+    );
+    expect(ttsScript.yamlValidation.isValid).toBe(true);
+    expect(ttsScript.inQueueYamlValidation?.isValid).toBe(true);
+
+    // 2. Opt-in user_prompt_ref
+    const promptRefRes = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([audioMod]), {
+      audioBindingMode: 'user_prompt_ref',
+    });
+    const promptRefScript = promptRefRes.scripts[0];
+    expect(promptRefRes.audioBindingMode).toBe('user_prompt_ref');
+    expect(promptRefScript.archyYaml).toContain(
+      'exp: "AudioPlaybackOptions(Prompt.Welcome_Greeting_DE, true)"'
+    );
+    expect(promptRefScript.archyYaml).toContain(
+      'exp: "AudioPlaybackOptions(Prompt.DTMF_Input, true)"'
+    );
+    expect(promptRefScript.inQueueArchyYaml).toContain(
+      'exp: "AudioPlaybackOptions(Prompt.Hold_Music_Main, true)"'
+    );
+    expect(promptRefScript.yamlValidation.isValid).toBe(true);
+    expect(promptRefScript.inQueueYamlValidation?.isValid).toBe(true);
+
+    const irYaml = renderArchyYamlFromFlowIR(promptRefScript.flowIR);
+    expect(irYaml).toContain('exp: "AudioPlaybackOptions(Prompt.Welcome_Greeting_DE, true)"');
+    expect(validateArchyYaml(irYaml).isValid).toBe(true);
+  });
+
+  it('GEN-13: applies defaultCountryCallingCode, targetClassificationOverrides, and emits CALLBACK_NUMBER_REVIEW on createCallback', () => {
+    const telMod = makeModule(
+      'GEN13_Telephony_Callback',
+      `
+SECTION Start
+  IF CLID = "VIP" THEN
+    OFFER CALLBACK Service_Callback
+  ELSE
+    ROUTE TO 0123456789
+  END IF
+`
+    );
+    const overrideQueueMod = makeModule(
+      'GEN13_Override_Queue',
+      `
+SECTION Start
+  ROUTE TO 0800999888
+`
+    );
+
+    // 1. Custom defaultCountryCallingCode (+43) & CALLBACK_NUMBER_REVIEW & targetClassificationOverrides
+    const atRes = translateAvayaWorkspaceToGenesys(
+      buildScriptWorkspace([telMod, overrideQueueMod]),
+      {
+        defaultCountryCallingCode: '+43',
+        targetClassificationOverrides: {
+          '0800999888': 'internal-queue',
+        },
+      }
+    );
+
+    const telScript = atRes.scripts.find((s) => s.cleanName.includes('GEN13_Telephony_Callback'))!;
+    const ovrScript = atRes.scripts.find((s) => s.cleanName.includes('GEN13_Override_Queue'))!;
+
+    // 0123456789 normalized with +43 instead of +49
+    expect(telScript.archyYaml).toContain('lit: "+43123456789"');
+    expect(telScript.yamlValidation.isValid).toBe(true);
+
+    // CALLBACK_NUMBER_REVIEW emitted for OFFER CALLBACK
+    expect(
+      telScript.warnings.some(
+        (w) => w.code === 'CALLBACK_NUMBER_REVIEW' && w.severity === 'warning'
+      )
+    ).toBe(true);
+    expect(
+      telScript.flowIR.findings.some(
+        (f) => f.code === 'CALLBACK_NUMBER_REVIEW' && f.severity === 'WARN'
+      )
+    ).toBe(true);
+    expect(telScript.archyYaml).toContain('CALLBACK_NUMBER_REVIEW');
+    expect(verifyFlowIRCommentParity(telScript.flowIR).isSynchronized).toBe(true);
+    expect(
+      telScript.readinessReasons.some((r) => r.includes('CALLBACK_NUMBER_REVIEW'))
+    ).toBe(true);
+
+    // 0800999888 overridden to internal-queue -> transferToAcd instead of external-e164 transferToNumber
+    expect(ovrScript.archyYaml).toContain('- transferToAcd:');
+    expect(ovrScript.archyYaml).toContain('name: "S_0800999888"');
+    expect(ovrScript.archyYaml).not.toContain('transferToNumber:');
+    expect(ovrScript.yamlValidation.isValid).toBe(true);
+  });
+
+  it('GEN-13: enriches inventory prompts_wavs items with promptSlug and audioBindingRef and forwards GEN-13 options', () => {
+    const invMod = makeModule(
+      'GEN13_Inventory_Prompts',
+      `
+SECTION Start
+  PLAY PROMPT "Welcome_Customer_2026.wav"
+  GIVE RAN RAN_9010
+  QUEUE TO SKILLSET Billing_Queue
+`
+    );
+
+    const ws = buildScriptWorkspace([invMod]);
+    const bundle = buildWorkspaceInventory(ws, {
+      genesysDefaultLanguage: 'en-gb',
+      genesysDefaultCountryCallingCode: '+44',
+      genesysTargetDivision: 'UK_Division',
+      genesysAudioBindingMode: 'user_prompt_ref',
+    });
+
+    const promptItems = bundle.items.filter((it) => it.category === 'prompts_wavs');
+    expect(promptItems.length).toBeGreaterThanOrEqual(2);
+
+    const wavItem = promptItems.find((it) => it.name.includes('Welcome_Customer_2026'));
+    expect(wavItem).toBeDefined();
+    expect(wavItem?.promptSlug).toBe('Welcome_Customer_2026');
+    expect(wavItem?.audioBindingRef).toBe('Prompt.Welcome_Customer_2026');
+
+    const ranItem = promptItems.find((it) => it.name.includes('RAN_9010'));
+    expect(ranItem).toBeDefined();
+    expect(ranItem?.promptSlug).toBe('RAN_9010');
+    expect(ranItem?.audioBindingRef).toBe('Prompt.RAN_9010');
+  });
+
+  describe('GEN-14: FlowIR v1.2 & Single Productive YAML Emitter', () => {
+    it('GEN-14: populates FlowIR v1.2 with tasks, taskId, carriedPriority, inQueueSegment, loop.bodyNodes/bodySteps, collectInput details, isInput/isOutput, and division/language metadata', () => {
+      const mainMod = makeModule(
+        'GEN14_Main_Router',
+        `
+SECTION Start
+  SET LANGUAGE "ENGLISH"
+  GIVE RAN Welcome_Prompt
+  COLLECT 4 DIGITS INTO CustomerPin_mv
+  IF (CustomerPin_mv = "0000") THEN
+    GOTO Retry_Section
+  END IF
+  EXECUTE Shared_Auth_Subflow
+  EXECUTE Sub_Helper
+  GOTO VIP_Entry
+
+SECTION Retry_Section
+  GIVE RAN Retry_Prompt
+  ASSIGN RetryCount_mv + 1 TO RetryCount_mv
+  IF (RetryCount_mv < 3) THEN
+    GOTO Retry_Section
+  END IF
+  GOTO VIP_Entry
+
+SECTION VIP_Entry
+  ASSIGN 2 TO PRIORITY
+  QUEUE TO SKILLSET VIP_Support_Queue
+  GIVE MUSIC Hold_Theme_1
+  WAIT 20
+  GIVE RAN Still_Busy_Prompt
+`
+      );
+      const subMod = makeModule(
+        'Sub_Helper',
+        `
+SECTION Start
+  ASSIGN "VERIFIED" TO SubStatus_cv
+  GIVE RAN Helper_Done
+`
+      );
+      const commonCallerA = makeModule(
+        'Caller_A',
+        `
+SECTION Start
+  EXECUTE Shared_Auth_Subflow
+  QUEUE TO SKILLSET Default_Q
+`
+      );
+      const commonCallerB = makeModule(
+        'Caller_B',
+        `
+SECTION Start
+  EXECUTE Shared_Auth_Subflow
+  QUEUE TO SKILLSET Default_Q
+`
+      );
+      const sharedCommon = makeModule(
+        'Shared_Auth_Subflow',
+        `
+SECTION Start
+  IF (CallerToken_cv = "VALID") THEN
+    ASSIGN "OK" TO AuthResult_cv
+  ELSE
+    ASSIGN "DENIED" TO AuthResult_cv
+  END IF
+`
+      );
+
+      const ws = buildScriptWorkspace([
+        mainMod,
+        subMod,
+        commonCallerA,
+        commonCallerB,
+        sharedCommon,
+      ]);
+      const res = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'de-de',
+        targetDivision: 'DACH_Routing',
+        defaultCountryCallingCode: '+43',
+        audioBindingMode: 'user_prompt_ref',
+      });
+
+      const mainScript = res.scripts.find((s) => s.cleanName === 'GEN14_Main_Router')!;
+      expect(mainScript).toBeDefined();
+      const ir = mainScript.flowIR;
+
+      // 1. FlowIR v1.2 metadata & tasks array
+      expect(ir.meta.version).toBe('1.2');
+      expect(ir.meta.entryTaskRefId).toBe('Main_Task');
+      expect(ir.meta.defaultLanguage).toBe('de-de');
+      expect(ir.meta.targetDivision).toBe('DACH_Routing');
+      expect(ir.meta.defaultCountryCallingCode).toBe('+43');
+      expect(ir.meta.audioBindingMode).toBe('user_prompt_ref');
+      expect(ir.meta.supportedLanguages).toContain('de-de');
+      expect(ir.meta.supportedLanguages).toContain('en-us');
+      expect(Array.isArray(ir.tasks)).toBe(true);
+      expect(ir.tasks!.length).toBeGreaterThanOrEqual(2);
+      expect(ir.tasks!.some((t) => t.refId === 'Main_Task' && t.kind === 'entry')).toBe(true);
+      expect(ir.tasks!.some((t) => t.kind === 'section' || t.kind === 'subscript')).toBe(true);
+
+      // 2. Every node carries taskId
+      for (const node of ir.nodes) {
+        expect(typeof node.taskId).toBe('string');
+        expect(node.taskId!.length).toBeGreaterThan(0);
+      }
+
+      // 3. collectInput node carries full DTMF parameters
+      const collectNode = ir.nodes.find((n) => n.kind === 'collectInput');
+      expect(collectNode).toBeDefined();
+      expect(collectNode?.parameters?.targetVariable).toBeDefined();
+      expect(collectNode?.parameters?.digitSpec).toBeDefined();
+      expect(collectNode?.parameters?.noEntryTimeoutSec).toBeDefined();
+      expect(collectNode?.parameters?.interDigitTimeoutSec).toBeDefined();
+      expect(collectNode?.parameters?.noEntryTts).toBeDefined();
+      expect(collectNode?.parameters?.noMatchTts).toBeDefined();
+
+      // 4. loop node carries bodyNodes & bodySteps
+      const loopNode = ir.nodes.find((n) => n.actionType === 'loop');
+      expect(loopNode).toBeDefined();
+      expect(Array.isArray(loopNode?.bodySteps)).toBe(true);
+      expect(loopNode!.bodySteps!.length).toBeGreaterThan(0);
+      expect(Array.isArray(loopNode?.bodyNodes)).toBe(true);
+      expect(loopNode!.bodyNodes!.length).toBeGreaterThan(0);
+
+      // 5. transferToAcd node carries carriedPriority and attached inQueueSegment
+      const acdNode = ir.nodes.find((n) => n.actionType === 'transferToAcd');
+      expect(acdNode).toBeDefined();
+      expect(typeof acdNode?.carriedPriority).toBe('number');
+      expect(acdNode?.parameters?.carriedPriority).toBe(acdNode?.carriedPriority);
+      expect(acdNode?.inQueueSegment).toBeDefined();
+      expect(acdNode?.inQueueSegment?.sourceQueueTarget).toContain('VIP_Support_Queue');
+      expect(acdNode?.inQueueSegment?.steps.length).toBeGreaterThan(0);
+
+      // 6. Common Module variables carry isInput / isOutput flags in FlowIR v1.2
+      const commonScript = res.scripts.find((s) => s.cleanName === 'Shared_Auth_Subflow')!;
+      expect(commonScript.targetFlowType).toBe('commonModule');
+      const tokenVar = commonScript.flowIR.variables.find((v) =>
+        v.name.toLowerCase().includes('callertoken')
+      );
+      const resultVar = commonScript.flowIR.variables.find((v) =>
+        v.name.toLowerCase().includes('authresult')
+      );
+      expect(tokenVar?.isInput).toBe(true);
+      expect(resultVar?.isOutput).toBe(true);
+    });
+
+    it('GEN-14: uses renderArchyYamlFromFlowIR as the single productive YAML emitter with 100% parity to script.archyYaml and generateArchyYaml', () => {
+      const modA = makeModule(
+        'GEN14_SingleEmitter_Inbound',
+        `
+SECTION Start
+  GIVE RAN 1001
+  COLLECT 1 DIGITS INTO Choice_mv
+  IF (Choice_mv = "1") THEN
+    GOTO Sub_Sales
+  ELSE
+    GOTO Sub_Support
+  END IF
+
+SECTION Sub_Sales
+  ASSIGN 1 TO PRIORITY
+  QUEUE TO SKILLSET Sales_DE
+
+SECTION Sub_Support
+  GIVE RAN 1002
+  IF (Choice_mv = "2") THEN
+    GOTO Sub_Sales
+  END IF
+  TRANSFER TO 0800123456
+`
+      );
+
+      const ws = buildScriptWorkspace([modA]);
+      const res = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'en-gb',
+        targetDivision: 'EU_West',
+        audioBindingMode: 'user_prompt_ref',
+      });
+      const script = res.scripts[0];
+
+      const fromFlowIR = renderArchyYamlFromFlowIR(script.flowIR);
+      const fromDeprecatedWrapper = generateArchyYaml(script);
+
+      expect(script.archyYaml).toBe(fromFlowIR);
+      expect(fromDeprecatedWrapper).toBe(fromFlowIR);
+      expect(script.yamlValidation.isValid).toBe(true);
+      expect(script.yamlValidation.errors).toHaveLength(0);
+      expect(script.avayaView.ergebnisText).toContain('version: "1.2"');
+      expect(script.avayaView.ergebnisText).toContain('tasks:');
+      expect(script.genesysView.ergebnisText).toBe(fromFlowIR);
+    });
+  });
+
+  describe('GEN-15: Archy-CLI-Schema-Kalibrierung (archy validate-Gate)', () => {
+    it('enforces the 4-state verificationStatus model honestly without fabricating CLI verification', () => {
+      expect(ARCHY_VERIFICATION_STATUSES).toEqual([
+        'offline_validation_failed',
+        'offline_heuristic_validated',
+        'pending_archy_cli_verify',
+        'archy_cli_verified',
+      ]);
+      expect(ARCHY_CALIBRATION_HOTSPOTS.length).toBeGreaterThanOrEqual(9);
+      expect(buildArchyCliVerifyCommandHint('Sales_Flow.yaml')).toBe(
+        'archy validate --file Sales_Flow.yaml'
+      );
+
+      // 1. Invalid YAML -> offline_validation_failed (even if cliVerified: true is passed)
+      const invalidRes = validateArchyYaml('outboundCall:\n  name: Bad\n', {
+        fileName: 'Bad.yaml',
+        cliVerified: true,
+      });
+      expect(invalidRes.isValid).toBe(false);
+      expect(invalidRes.verificationStatus).toBe('offline_validation_failed');
+      expect(invalidRes.requiresArchyCliVerification).toBe(false);
+      expect(invalidRes.cliVerifyCommandHint).toBe('archy validate --file Bad.yaml');
+
+      // 2. Self-contained YAML without target-org dependencies -> offline_heuristic_validated
+      const selfContainedYaml = [
+        'inboundCall:',
+        '  name: Self_Contained_Flow',
+        '  defaultLanguage: de-de',
+        '  startUpRef: "/inboundCall/tasks/task[Main_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: Main_Task',
+        '        refId: Main_Task',
+        '        actions:',
+        '          - playAudio:',
+        '              name: "Play TTS"',
+        '              audio:',
+        '                tts: "Guten Tag"',
+        '          - disconnect:',
+        '              name: "Disconnect"',
+      ].join('\n');
+      const heuristicRes = validateArchyYaml(selfContainedYaml, {
+        fileName: 'Self_Contained_Flow.yaml',
+      });
+      expect(heuristicRes.isValid).toBe(true);
+      expect(heuristicRes.verificationStatus).toBe('offline_heuristic_validated');
+      expect(heuristicRes.requiresArchyCliVerification).toBe(false);
+      expect(heuristicRes.orgDependencies).toEqual([]);
+      expect(heuristicRes.calibratedHotspots).toContain('flowRoot:inboundCall');
+      expect(heuristicRes.calibratedHotspots).toContain('audio:tts_placeholder');
+
+      // 3. YAML with org-dependent object (Queue) -> pending_archy_cli_verify
+      const orgDepYaml = [
+        'inboundCall:',
+        '  name: Org_Dep_Flow',
+        '  defaultLanguage: de-de',
+        '  startUpRef: "/inboundCall/tasks/task[Main_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: Main_Task',
+        '        refId: Main_Task',
+        '        actions:',
+        '          - transferToAcd:',
+        '              name: "Route Sales"',
+        '              targetQueue:',
+        '                lit:',
+        '                  name: "Sales_DE"',
+      ].join('\n');
+      const pendingRes = validateArchyYaml(orgDepYaml, {
+        fileName: 'Org_Dep_Flow.yaml',
+      });
+      expect(pendingRes.isValid).toBe(true);
+      expect(pendingRes.verificationStatus).toBe('pending_archy_cli_verify');
+      expect(pendingRes.requiresArchyCliVerification).toBe(true);
+      expect(pendingRes.orgDependencies).toContain('queue:Sales_DE');
+      expect(pendingRes.cliVerifyCommandHint).toBe('archy validate --file Org_Dep_Flow.yaml');
+
+      // 4. External CLI verification hook confirms CLI run -> archy_cli_verified
+      const cliVerifiedRes = validateArchyYaml(orgDepYaml, {
+        fileName: 'Org_Dep_Flow.yaml',
+        cliVerified: true,
+      });
+      expect(cliVerifiedRes.isValid).toBe(true);
+      expect(cliVerifiedRes.verificationStatus).toBe('archy_cli_verified');
+    });
+
+    it('passes all 6 calibration reference cases through the productive FlowIR emitter and verify gate', () => {
+      const report = runArchyCalibrationVerifyGate();
+      expect(report.totalCases).toBe(6);
+      expect(report.allOfflineValid).toBe(true);
+      expect(report.passedOfflineCount).toBe(6);
+      expect(report.cliVerifiedCount).toBe(0);
+      expect(report.offlineHeuristicOnlyCount).toBe(1); // commonModule without org deps
+      expect(report.pendingCliVerifyCount).toBe(5);
+
+      const byId = new Map(report.cases.map((c) => [c.id, c]));
+      expect(Array.from(byId.keys())).toEqual([
+        'inboundCall',
+        'commonModule',
+        'inqueueCall',
+        'switch',
+        'callDataAction',
+        'supportedLanguages_user_prompt_ref',
+      ]);
+
+      for (const refCase of report.cases) {
+        expect(refCase.validation.isValid, `Case ${refCase.id} errors: ${JSON.stringify(refCase.validation.errors)}`).toBe(true);
+        expect(refCase.validation.detectedFlowType).toBe(refCase.targetFlowType);
+        expect(refCase.validation.cliVerifyCommandHint).toBe(
+          `archy validate --file ${refCase.fileName}`
+        );
+        for (const hs of refCase.expectedHotspots) {
+          expect(refCase.validation.calibratedHotspots).toContain(hs);
+        }
+        if (refCase.requiresOrgVerification) {
+          expect(refCase.validation.verificationStatus).toBe('pending_archy_cli_verify');
+          expect(refCase.validation.requiresArchyCliVerification).toBe(true);
+        } else {
+          expect(refCase.validation.verificationStatus).toBe('offline_heuristic_validated');
+          expect(refCase.validation.requiresArchyCliVerification).toBe(false);
+        }
+      }
+
+      // Verify specific reference-case details
+      const langPromptCase = byId.get('supportedLanguages_user_prompt_ref')!;
+      expect(langPromptCase.archyYaml).toContain('division: "Europe_Service_Div"');
+      expect(langPromptCase.archyYaml).toContain('supportedLanguages:');
+      expect(langPromptCase.archyYaml).toContain('AudioPlaybackOptions(Prompt.');
+      expect(langPromptCase.validation.orgDependencies).toContain('division:Europe_Service_Div');
+      expect(langPromptCase.validation.orgDependencies).toContain('supportedLanguage:de-de');
+      expect(langPromptCase.validation.orgDependencies).toContain('supportedLanguage:en-us');
+      expect(
+        langPromptCase.validation.orgDependencies.some((d) => d.startsWith('prompt:Prompt.'))
+      ).toBe(true);
+
+      // Verify external CLI hook propagates cleanly via buildArchyCalibrationReferenceCases
+      const cliConfirmedCases = buildArchyCalibrationReferenceCases({ cliVerified: true });
+      expect(
+        cliConfirmedCases.every((c) => c.validation.verificationStatus === 'archy_cli_verified')
+      ).toBe(true);
+    });
+
+    it('detects calibrated schema hotspot violations (supportedLanguages, switch, callDataAction, holdMusic.duration, user_prompt_ref)', () => {
+      // 1. Malformed supportedLanguages (invalid tag + missing defaultLanguageSkill + missing defaultLanguage)
+      const badSupportedLangsYaml = [
+        'inboundCall:',
+        '  name: Bad_Langs_Flow',
+        '  division: ""',
+        '  defaultLanguage: de-de',
+        '  supportedLanguages:',
+        '    german:',
+        '      otherKey: true',
+        '    en-us:',
+        '      defaultLanguageSkill:',
+        '        wrongWrapper: true',
+        '  startUpRef: "/inboundCall/tasks/task[Main_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: Main_Task',
+        '        refId: Main_Task',
+        '        actions:',
+        '          - playAudio:',
+        '              name: "Bad Prompt Ref"',
+        '              audio:',
+        '                exp: "AudioPlaybackOptions(Prompt.123-Bad, maybe)"',
+        '          - disconnect:',
+        '              name: "End"',
+      ].join('\n');
+      const badLangRes = validateArchyYaml(badSupportedLangsYaml);
+      expect(badLangRes.isValid).toBe(false);
+      expect(badLangRes.verificationStatus).toBe('offline_validation_failed');
+      expect(
+        badLangRes.errors.some((e) => e.field === 'inboundCall.division')
+      ).toBe(true);
+      expect(
+        badLangRes.errors.some(
+          (e) =>
+            e.code === VALIDATOR_ISSUE_CODES.INVALID_LANGUAGE_CODE &&
+            e.field?.includes('supportedLanguages.german')
+        )
+      ).toBe(true);
+      expect(
+        badLangRes.errors.some((e) => e.field?.includes('defaultLanguageSkill'))
+      ).toBe(true);
+      expect(
+        badLangRes.errors.some(
+          (e) =>
+            e.code === VALIDATOR_ISSUE_CODES.INVALID_LANGUAGE_CODE &&
+            e.message.includes('defaultLanguage "de-de" fehlt')
+        )
+      ).toBe(true);
+      expect(
+        badLangRes.errors.some((e) => e.field === 'playAudio.audio.exp')
+      ).toBe(true);
+
+      // 2. Malformed switch + callDataAction (missing value/actions/default.actions, invalid output scope, missing timeout output)
+      const badSwitchAndDataActionYaml = [
+        'inboundCall:',
+        '  name: Bad_Hotspots_Flow',
+        '  defaultLanguage: de-de',
+        '  startUpRef: "/inboundCall/tasks/task[Main_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: Main_Task',
+        '        refId: Main_Task',
+        '        actions:',
+        '          - callDataAction:',
+        '              name: "Broken DA"',
+        '              dataAction:',
+        '                category: "Oracle_Integration"',
+        '                dataAction: "LookupCustomer"',
+        '              inputs:',
+        '                - input:',
+        '                    name: "ani"',
+        '                    value:',
+        '                      wrong: "x"',
+        '              successOutputs:',
+        '                - output:',
+        '                    name: "status"',
+        '                    variable: UnscopedVar',
+        '              outputs:',
+        '                success:',
+        '                  actions: []',
+        '                failure:',
+        '                  actions: []',
+        '          - switch:',
+        '              name: "Broken Switch"',
+        '              evaluate:',
+        '                firstTrue: maybe',
+        '              cases:',
+        '                - case:',
+        '                    value:',
+        '                      wrong: "1"',
+        '              default:',
+        '                empty: true',
+      ].join('\n');
+      const badHsRes = validateArchyYaml(badSwitchAndDataActionYaml);
+      expect(badHsRes.isValid).toBe(false);
+      expect(
+        badHsRes.errors.some((e) => e.field === 'callDataAction.inputs[].input.value')
+      ).toBe(true);
+      expect(
+        badHsRes.errors.some(
+          (e) =>
+            e.field === 'callDataAction.successOutputs[].output.variable' &&
+            e.code === VALIDATOR_ISSUE_CODES.INVALID_VARIABLE_SCOPE
+        )
+      ).toBe(true);
+      expect(
+        badHsRes.errors.some((e) => e.field === 'callDataAction.outputs.timeout')
+      ).toBe(true);
+      expect(badHsRes.errors.some((e) => e.field === 'switch.evaluate')).toBe(true);
+      expect(badHsRes.errors.some((e) => e.field === 'switch.cases[].case.value')).toBe(true);
+      expect(badHsRes.errors.some((e) => e.field === 'switch.cases[].case.actions')).toBe(true);
+      expect(badHsRes.errors.some((e) => e.field === 'switch.default.actions')).toBe(true);
+
+      // 3. Malformed holdMusic.duration (seconds <= 0)
+      const badHoldMusicYaml = [
+        'inqueueCall:',
+        '  name: Bad_Hold_Flow',
+        '  defaultLanguage: de-de',
+        '  startUpRef: "/inqueueCall/tasks/task[InQueue_Hold_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: InQueue_Hold_Task',
+        '        refId: InQueue_Hold_Task',
+        '        actions:',
+        '          - holdMusic:',
+        '              name: "Zero Duration Hold"',
+        '              audio:',
+        '                tts: "Bitte warten"',
+        '              duration:',
+        '                lit:',
+        '                  seconds: 0',
+      ].join('\n');
+      const badHoldRes = validateArchyYaml(badHoldMusicYaml);
+      expect(badHoldRes.isValid).toBe(false);
+      expect(
+        badHoldRes.errors.some(
+          (e) =>
+            e.field === 'holdMusic.duration.lit.seconds' &&
+            e.code === VALIDATOR_ISSUE_CODES.INVALID_ACTION_VALUE
+        )
+      ).toBe(true);
+    });
+
+    it('surfaces verificationGate and honest pending_archy_cli_verify status in admin-prerequisites.json and ZIP README', async () => {
+      const mod = makeModule(
+        'GEN15_Gate_Flow',
+        `
+SECTION Start
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  QUEUE TO SKILLSET Support_DE
+`
+      );
+      const res = translateAvayaWorkspaceToGenesys(buildScriptWorkspace([mod]));
+      const script = res.scripts[0];
+      expect(script.yamlValidation.verificationStatus).toBe('pending_archy_cli_verify');
+      expect(script.inQueueYamlValidation?.verificationStatus).toBe('pending_archy_cli_verify');
+
+      const prereq = buildGenesysAdminPrerequisitesExport(res);
+      expect(prereq.verificationGate.archyCliAvailableInBrowser).toBe(false);
+      expect(prereq.verificationGate.verificationMode).toBe('offline_heuristic_calibrated');
+      expect(prereq.verificationGate.pendingCliVerifyScriptCount).toBe(1);
+      expect(prereq.counts.pendingArchyCliVerifyCount).toBe(1);
+      expect(prereq.scripts[0].yamlVerificationStatus).toBe('pending_archy_cli_verify');
+      expect(prereq.scripts[0].inQueueYamlVerificationStatus).toBe('pending_archy_cli_verify');
+      expect(prereq.scripts[0].requiresArchyCliVerification).toBe(true);
+      expect(prereq.scripts[0].cliVerifyCommandHint).toContain('archy validate --file ');
+      expect(prereq.scripts[0].inQueueCliVerifyCommandHint).toContain('archy validate --file ');
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(res);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      const readme = await zip.file('README.md')!.async('string');
+      expect(readme).toContain('Offline-4-Stufen-Schema');
+      expect(readme).toContain('`archy validate`-CLI-Gate gegen Zielorg');
+
+      const zipPrereq = JSON.parse(await zip.file('admin-prerequisites.json')!.async('string'));
+      expect(zipPrereq.verificationGate.archyCliAvailableInBrowser).toBe(false);
+      expect(zipPrereq.scripts[0].yamlVerificationStatus).toBe('pending_archy_cli_verify');
+    });
+  });
+
+  describe('GEN-16: Persistenter Projekt-Override-Store (Studio <-> ZIP <-> Callflow.html)', () => {
+    it('normalizes and counts all 4 override types while keeping clean backward-compatible defaults', () => {
+      const defaults = normalizeGenesysProjectOverrides(undefined);
+      expect(defaults).toEqual(DEFAULT_GENESYS_PROJECT_OVERRIDES);
+      expect(countActiveGenesysProjectOverrides(defaults).totalCount).toBe(0);
+
+      const normalized = normalizeGenesysProjectOverrides({
+        customYamlByScriptKey: {
+          ' 1001 ': 'inboundCall:\n  name: "Manual"\n',
+          emptyKey: '   ',
+        },
+        flowTypeOverridesByScriptKey: {
+          '1002': 'commonModule',
+          '1003': 'invalidFlowType' as unknown as 'inboundCall',
+        },
+        targetClassificationOverrides: {
+          '4711': 'internal-queue',
+          '030123456': 'external-e164',
+          bad: 'invalidKind' as unknown as 'internal-queue',
+        },
+        holidayMappingOverrides: {
+          enabled: true,
+          holidayLookupTarget: 'dataTable',
+          variableMappings: {
+            Feiertag_GV: { enabled: true, lookupTarget: 'dataTable' },
+          },
+        },
+      });
+
+      expect(Object.keys(normalized.customYamlByScriptKey)).toEqual(['1001']);
+      expect(normalized.flowTypeOverridesByScriptKey).toEqual({ '1002': 'commonModule' });
+      expect(normalized.targetClassificationOverrides).toEqual({
+        '4711': 'internal-queue',
+        '030123456': 'external-e164',
+      });
+      expect(normalized.holidayMappingOverrides.holidayLookupTarget).toBe('dataTable');
+      expect(normalized.holidayMappingOverrides.variableMappings?.Feiertag_GV?.lookupTarget).toBe(
+        'dataTable'
+      );
+
+      const counts = countActiveGenesysProjectOverrides(normalized);
+      expect(counts.customYamlCount).toBe(1);
+      expect(counts.flowTypeOverrideCount).toBe(1);
+      expect(counts.targetClassificationOverrideCount).toBe(2);
+      expect(counts.holidayVariableOverrideCount).toBe(1);
+      expect(counts.totalCount).toBe(5);
+    });
+
+    it('applies customYaml, flowType, targetClassification, and holidayMapping overrides consistently across Analyzer, ZIP, Callflow.html, and Inventory', async () => {
+      const mainMod = makeModule(
+        'Main_Override_Flow',
+        `
+SECTION Start
+  IF date = Sys_HolidayList_Region THEN
+    GIVE RAN Holiday_Closed
+    DISCONNECT
+  END IF
+  GIVE RAN Welcome_Main
+  ROUTE CALL 4711
+  DISCONNECT
+`
+      );
+      const helperMod = makeModule(
+        'Helper_Override_Flow',
+        `
+SECTION Start
+  GIVE RAN Helper_Prompt
+  DISCONNECT
+`
+      );
+      const ws = buildScriptWorkspace([mainMod, helperMod]);
+      const baseline = translateAvayaWorkspaceToGenesys(ws);
+      const mainKey = baseline.scripts.find((s) => s.scriptNumber === 'Main_Override_Flow')!
+        .scriptKey;
+      const helperKey = baseline.scripts.find((s) => s.scriptNumber === 'Helper_Override_Flow')!
+        .scriptKey;
+
+      const manualYaml = [
+        'inboundCall:',
+        '  name: "Main_Override_Flow_Manual"',
+        '  defaultLanguage: "de-de"',
+        '  startUpRef: "/inboundCall/tasks/task[Manual_Task]"',
+        '  tasks:',
+        '    - task:',
+        '        name: "Manual_Task"',
+        '        refId: "Manual_Task"',
+        '        actions:',
+        '          - playAudio:',
+        '              name: "Manual_Prompt"',
+        '              audio:',
+        '                tts: "Manuell bearbeitete Ansage"',
+        '          - disconnect:',
+        '              name: "End_Manual"',
+      ].join('\n');
+
+      const overrides: GenesysProjectOverrides = normalizeGenesysProjectOverrides({
+        customYamlByScriptKey: {
+          [mainKey]: manualYaml,
+        },
+        flowTypeOverridesByScriptKey: {
+          [helperKey]: 'commonModule',
+        },
+        targetClassificationOverrides: {
+          '4711': 'internal-queue',
+        },
+        holidayMappingOverrides: {
+          enabled: true,
+          holidayLookupTarget: 'dataTable',
+          variableMappings: {
+            Sys_HolidayList_Region: { enabled: true, lookupTarget: 'dataTable' },
+          },
+        },
+      });
+
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        projectOverrides: overrides,
+      });
+
+      const mainScript = translated.scriptsByKey[mainKey];
+      const helperScript = translated.scriptsByKey[helperKey];
+
+      // 1. Custom YAML override + manual edit marker + preserved generated baseline
+      expect(mainScript.isManuallyEditedYaml).toBe(true);
+      expect(mainScript.archyYaml).toBe(manualYaml);
+      expect(mainScript.generatedArchyYaml).toBeTruthy();
+      expect(mainScript.generatedArchyYaml).not.toBe(manualYaml);
+      expect(mainScript.yamlValidation.isValid).toBe(true);
+      expect(translated.summary.manuallyEditedScriptCount).toBe(1);
+
+      // 2. Target classification override + Holiday DB Data Table override reflected in generated baseline & graph
+      expect(mainScript.generatedArchyYaml).toContain('transferToAcd:');
+      expect(
+        mainScript.migrationGraph.diagnostics.resolvedHolidayLookups?.some(
+          (hl) => hl.variableName === 'Sys_HolidayList_Region' && hl.lookupTarget === 'dataTable'
+        )
+      ).toBe(true);
+
+      // 3. Flow-Type override forces helper script to commonModule
+      expect(helperScript.targetFlowType).toBe('commonModule');
+      expect(helperScript.flowTypeOverridden).toBe(true);
+      expect(helperScript.autoDetectedTargetFlowType).toBe('inboundCall');
+      expect(helperScript.archyYaml).toMatch(/^commonModule:/m);
+      expect(translated.summary.flowTypeOverrideCount).toBe(1);
+
+      // 4. admin-prerequisites.json carries override flags & summary
+      const prereq = buildGenesysAdminPrerequisitesExport(translated);
+      expect(prereq.counts.manuallyEditedScriptCount).toBe(1);
+      expect(prereq.counts.flowTypeOverrideCount).toBe(1);
+      expect(prereq.projectOverrides?.customYamlScriptKeys).toContain(mainKey);
+      expect(prereq.scripts.find((s) => s.scriptNumber === 'Main_Override_Flow')?.isManuallyEditedYaml).toBe(
+        true
+      );
+      expect(
+        prereq.scripts.find((s) => s.scriptNumber === 'Helper_Override_Flow')?.flowTypeOverridden
+      ).toBe(true);
+
+      // 5. ZIP export carries edited YAML, project-overrides.json, and README markers
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      const exportedMainYaml = await zip.file(`archy-flows/${mainScript.archyFilename}`)!.async('string');
+      expect(exportedMainYaml).toBe(manualYaml);
+      const exportedOverridesRaw = await zip.file('project-overrides.json')!.async('string');
+      const exportedOverrides = JSON.parse(exportedOverridesRaw);
+      expect(exportedOverrides.overrides.flowTypeOverridesByScriptKey[helperKey]).toBe('commonModule');
+      expect(exportedOverrides.overrides.targetClassificationOverrides['4711']).toBe('internal-queue');
+      const readme = await zip.file('README.md')!.async('string');
+      expect(readme).toContain('Manuell bearbeitet');
+      expect(readme).toContain('(Override)');
+      expect(readme).toContain('project-overrides.json');
+
+      // 6. Inventory reflects project overrides
+      const inv = buildWorkspaceInventory(ws, {
+        genesysProjectOverrides: overrides,
+      });
+      expect(inv.genesysMigration?.summary.manuallyEditedScriptCount).toBe(1);
+      expect(inv.genesysMigration?.summary.flowTypeOverrideCount).toBe(1);
+      expect(inv.genesysMigration?.summary.targetOverrideCount).toBe(1);
+      expect(inv.genesysMigration?.summary.hasProjectOverrides).toBe(true);
+      expect(
+        inv.genesysMigration?.scripts.find((s) => s.scriptNumber === 'Main_Override_Flow')
+          ?.isManuallyEditedYaml
+      ).toBe(true);
+      expect(
+        inv.genesysMigration?.scripts.find((s) => s.scriptNumber === 'Helper_Override_Flow')
+          ?.flowTypeOverridden
+      ).toBe(true);
+
+      // 7. Callflow.html embeds manual YAML, override markers, and projectOverrides for HTML ZIP export
+      const detailMermaid = buildScriptDetailMermaid(ws, mainScript.scriptNumber, 'LR');
+      const detailGraph = parseCallflowGraph(detailMermaid);
+      const html = generateInteractiveCallflowHtml(
+        'GEN-16 Override Parity',
+        '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        detailGraph,
+        'dark',
+        {
+          views: [
+            {
+              key: `script:${mainScript.scriptNumber}`,
+              label: mainScript.cleanName,
+              scriptNumber: mainScript.scriptNumber,
+              svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+              graph: detailGraph,
+              genesysVariants: {
+                'strict-dataTable': {
+                  targetFlowType: mainScript.targetFlowType,
+                  isManuallyEditedYaml: mainScript.isManuallyEditedYaml,
+                  archyYaml: mainScript.archyYaml,
+                  archyFilename: mainScript.archyFilename,
+                  readiness: mainScript.readiness,
+                  readinessReasons: mainScript.readinessReasons,
+                },
+              },
+            },
+          ],
+          activeViewKey: `script:${mainScript.scriptNumber}`,
+          initialGenesysProfile: 'strict-dataTable',
+          genesysProfiles: {
+            'strict-dataTable': {
+              profileKey: 'strict-dataTable',
+              modeLabel: 'Quelltreu (Strikt) · Holiday DB (Data Table)',
+              generatedAt: translated.generatedAt,
+              overallReadiness: translated.overallReadiness,
+              compatibilityStubMode: false,
+              resolvedTargetEnabled: true,
+              holidayLookupTarget: 'dataTable',
+              projectOverrides: translated.projectOverrides,
+              summary: {
+                totalScripts: translated.summary.totalScripts,
+                lowCount: translated.summary.lowCount,
+                mediumCount: translated.summary.mediumCount,
+                highCount: translated.summary.highCount,
+                commonModuleCount: translated.summary.commonModuleCount,
+                yamlValidScriptCount: translated.summary.yamlValidScriptCount,
+                yamlErrorCount: translated.summary.yamlErrorCount,
+                totalIrFindings: translated.summary.totalIrFindings,
+                manuallyEditedScriptCount: translated.summary.manuallyEditedScriptCount,
+                flowTypeOverrideCount: translated.summary.flowTypeOverrideCount,
+              },
+              scripts: [
+                {
+                  viewKey: `script:${mainScript.scriptNumber}`,
+                  cleanName: mainScript.cleanName,
+                  scriptNumber: mainScript.scriptNumber,
+                  fileName: mainScript.fileName,
+                  targetFlowType: mainScript.targetFlowType,
+                  isManuallyEditedYaml: true,
+                  archyFilename: mainScript.archyFilename,
+                  archyYaml: mainScript.archyYaml,
+                  readiness: mainScript.readiness,
+                  readinessReasons: mainScript.readinessReasons,
+                  yamlValid: true,
+                  yamlErrorCount: 0,
+                },
+              ],
+            },
+          },
+        }
+      );
+      expect(html).toContain('Main_Override_Flow_Manual');
+      expect(html).toContain('"isManuallyEditedYaml":true');
+      expect(html).toContain('"targetClassificationOverrides"');
+      expect(html).toContain('Manuell bearbeitet');
+      expect(html).toContain('project-overrides.json');
+    });
+
+    it('preserves full backward compatibility when no manual overrides are configured', async () => {
+      const mod = makeModule(
+        'GEN16_NoOverride_Flow',
+        `
+SECTION Start
+  GIVE RAN Welcome_NoOverride
+  DISCONNECT
+`
+      );
+      const ws = buildScriptWorkspace([mod]);
+      const res = translateAvayaWorkspaceToGenesys(ws);
+      const script = res.scripts[0];
+
+      expect(script.isManuallyEditedYaml).toBeUndefined();
+      expect(script.flowTypeOverridden).toBeUndefined();
+      expect(res.summary.manuallyEditedScriptCount).toBe(0);
+      expect(res.summary.flowTypeOverrideCount).toBe(0);
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(res);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      expect(zip.file('project-overrides.json')).toBeNull();
+      const readme = await zip.file('README.md')!.async('string');
+      expect(readme).not.toContain('Manuell bearbeitet');
+      expect(readme).not.toContain('(Override)');
+
+      const inv = buildWorkspaceInventory(ws);
+      expect(inv.genesysMigration?.summary.hasProjectOverrides).toBe(false);
+    });
+  });
+
+  describe('GEN-17: Maschinenlesbare Admin-Provisioning-Exporte', () => {
+    it('builds preparatory JSON manifests, domain templates, and Holiday Data-Table CSVs with explicit placeholders and ZIP integration', async () => {
+      const mainMod = makeModule(
+        'GEN17_Full_Flow',
+        `
+SECTION Start
+  IF TIME OF DAY = 08:00..18:00 THEN
+    IF date = Sys_HolidayList_Region THEN
+      GIVE RAN Holiday_Closed_DE
+      DISCONNECT
+    END IF
+    IF Emergency_Flag = 1 THEN
+      GIVE RAN Emergency_Notice_DE
+      DISCONNECT
+    END IF
+    GIVE RAN Welcome_Main_DE
+    GIVE MUSIC Hold_Theme_DE
+    WAIT 12
+    QUEUE TO SKILLSET Support_Primary, Support_Secondary
+  ELSE
+    GIVE RAN Closed_Hours_DE
+    DISCONNECT
+  END IF
+`
+      );
+
+      const ws = buildScriptWorkspace([mainMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'de-de',
+        targetDivision: 'DACH_Service',
+        audioBindingMode: 'user_prompt_ref',
+        resolvedTargetConfig: {
+          enabled: true,
+          holidayLookupTarget: 'dataTable',
+          variableMappings: {
+            Sys_HolidayList_Region: {
+              enabled: true,
+              lookupTarget: 'dataTable',
+              dataTableName: 'DT_Holiday_Region_DE',
+            },
+          },
+        },
+      });
+
+      const provisioning = buildGenesysAdminProvisioningExport(translated);
+
+      // 1. Honest preparatory metadata (no fabricated production CX-as-Code / Terraform)
+      expect(provisioning.manifest.schemaVersion).toBe('1.0');
+      expect(provisioning.manifest.artifactKind).toBe('preparatory_provisioning_template');
+      expect(provisioning.manifest.productionProvisioningReady).toBe(false);
+      expect(provisioning.manifest.targetDivision).toBe('DACH_Service');
+      expect(provisioning.manifest.defaultLanguage).toBe('de-de');
+      expect(provisioning.manifest.audioBindingMode).toBe('user_prompt_ref');
+      expect(provisioning.manifest.counts.totalArtifacts).toBeGreaterThanOrEqual(5);
+
+      // 2. Prompt upload manifest
+      expect(provisioning.promptUploadManifest).not.toBeNull();
+      expect(provisioning.promptUploadManifest?.artifactKind).toBe('preparatory_provisioning_template');
+      expect(provisioning.promptUploadManifest?.productionProvisioningReady).toBe(false);
+      expect(
+        provisioning.promptUploadManifest?.prompts.some((p) => p.promptSlug.includes('Welcome_Main_DE'))
+      ).toBe(true);
+      const welcomePrompt = provisioning.promptUploadManifest!.prompts.find((p) =>
+        p.promptSlug.includes('Welcome_Main_DE')
+      )!;
+      expect(welcomePrompt.audioFilePlaceholder).toMatch(/^audio\/.*\.wav$/);
+      expect(welcomePrompt.audioBindingMode).toBe('user_prompt_ref');
+      expect(welcomePrompt.status).toBe('template_placeholder');
+
+      // 3. Queues, Skills & In-Queue Companion Flow skeleton
+      expect(provisioning.queuesSkillsTemplate).not.toBeNull();
+      expect(provisioning.queuesSkillsTemplate?.division).toBe('DACH_Service');
+      const primaryQueue = provisioning.queuesSkillsTemplate!.queues.find((q) =>
+        q.queueName.includes('Support_Primary')
+      );
+      expect(primaryQueue).toBeDefined();
+      expect(primaryQueue?.bullseyeEnabled).toBe(true);
+      expect(primaryQueue?.inQueueFlowRef).toContain('_InQueue');
+      expect(provisioning.queuesSkillsTemplate!.inQueueCompanionFlows.length).toBeGreaterThanOrEqual(1);
+
+      // 4. Schedules & Emergency template with explicit timezone/schedule placeholders
+      expect(provisioning.schedulesEmergencyTemplate).not.toBeNull();
+      expect(provisioning.schedulesEmergencyTemplate!.scheduleGroups.length).toBeGreaterThanOrEqual(1);
+      expect(provisioning.schedulesEmergencyTemplate!.scheduleGroups[0].timezone).toBe(
+        PROVISIONING_TEMPLATE_PLACEHOLDERS.TIMEZONE
+      );
+
+      // 5. Data Table CSV template for resolved Holiday Data Table
+      expect(provisioning.dataTableCsvTemplates.length).toBeGreaterThanOrEqual(1);
+      const holidayCsv = provisioning.dataTableCsvTemplates.find(
+        (dt) => dt.tableName === 'DT_Holiday_Region_DE'
+      );
+      expect(holidayCsv).toBeDefined();
+      expect(holidayCsv?.tableKind).toBe('holiday_calendar');
+      expect(holidayCsv?.filePath).toBe('provisioning/data-tables/DT_Holiday_Region_DE.template.csv');
+      expect(holidayCsv?.csvContent).toContain('key,is_holiday,description,avaya_source_variable');
+      expect(holidayCsv?.csvContent).toContain(PROVISIONING_TEMPLATE_PLACEHOLDERS.HOLIDAY_DATE);
+      expect(holidayCsv?.csvContent).toContain('Sys_HolidayList_Region');
+
+      // 6. admin-prerequisites.json references provisioning templates
+      const prereq = buildGenesysAdminPrerequisitesExport(translated);
+      expect(prereq.provisioningTemplates?.preparatoryTemplateOnly).toBe(true);
+      expect(prereq.provisioningTemplates?.manifestPath).toBe(
+        'provisioning/provisioning-manifest.json'
+      );
+      expect(prereq.provisioningTemplates?.artifactPaths).toContain(
+        'provisioning/prompt-upload-manifest.json'
+      );
+      expect(prereq.provisioningTemplates?.artifactPaths).toContain(
+        'provisioning/queues-skills-template.json'
+      );
+      expect(prereq.provisioningTemplates?.artifactPaths).toContain(
+        'provisioning/data-tables/DT_Holiday_Region_DE.template.csv'
+      );
+
+      // 7. exportAllArchyYamlsZipBlob packages provisioning/* + README reference
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      expect(zip.file('provisioning/provisioning-manifest.json')).toBeTruthy();
+      expect(zip.file('provisioning/prompt-upload-manifest.json')).toBeTruthy();
+      expect(zip.file('provisioning/queues-skills-template.json')).toBeTruthy();
+      expect(zip.file('provisioning/schedules-emergency-template.json')).toBeTruthy();
+      expect(zip.file('provisioning/data-tables/DT_Holiday_Region_DE.template.csv')).toBeTruthy();
+      const manifestFromZip = JSON.parse(
+        await zip.file('provisioning/provisioning-manifest.json')!.async('string')
+      );
+      expect(manifestFromZip.productionProvisioningReady).toBe(false);
+      const readme = await zip.file('README.md')!.async('string');
+      expect(readme).toContain('Admin-Provisioning-Vorlagen (vorbereitend)');
+      expect(readme).toContain('provisioning/provisioning-manifest.json');
+    });
+
+    it('redacts hardcoded API secrets across all generated provisioning artifacts and Data Action skeletons', async () => {
+      const secretMod = makeModule(
+        'GEN17_Secret_Api',
+        `
+SECTION Start
+  ASSIGN "sk_live_SUPER_SECRET_TOKEN_999" TO FlixCheck_Api_Key
+  SEND REQUEST FlixCheck_Service_Request
+  DISCONNECT
+`
+      );
+      const ws = buildScriptWorkspace([secretMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws);
+      const provisioning = buildGenesysAdminProvisioningExport(translated);
+
+      expect(provisioning.dataActionsTemplate).not.toBeNull();
+      expect(provisioning.dataActionsTemplate!.dataActions[0].integrationPlaceholder).toBe(
+        PROVISIONING_TEMPLATE_PLACEHOLDERS.INTEGRATION_ID
+      );
+      expect(provisioning.dataActionsTemplate!.dataActions[0].credentialPlaceholder).toBe(
+        PROVISIONING_TEMPLATE_PLACEHOLDERS.CREDENTIAL_REF
+      );
+
+      for (const content of Object.values(provisioning.files)) {
+        expect(content).not.toContain('sk_live_SUPER_SECRET_TOKEN_999');
+      }
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      const daJson = await zip.file('provisioning/data-actions-template.json')!.async('string');
+      expect(daJson).not.toContain('sk_live_SUPER_SECRET_TOKEN_999');
+      expect(daJson).toContain(PROVISIONING_TEMPLATE_PLACEHOLDERS.CREDENTIAL_REF);
+    });
+
+    it('emits zero provisioning files for a minimal disconnect-only flow with no admin objects', async () => {
+      const minimalMod = makeModule(
+        'GEN17_Minimal_Empty',
+        `
+SECTION Start
+  DISCONNECT
+`
+      );
+      const ws = buildScriptWorkspace([minimalMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws);
+      const provisioning = buildGenesysAdminProvisioningExport(translated);
+
+      expect(provisioning.manifest.counts.totalArtifacts).toBe(0);
+      expect(provisioning.manifest.artifacts).toEqual([]);
+      expect(Object.keys(provisioning.files)).toEqual([]);
+
+      const prereq = buildGenesysAdminPrerequisitesExport(translated);
+      expect(prereq.provisioningTemplates).toBeUndefined();
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      expect(zip.file('provisioning/provisioning-manifest.json')).toBeNull();
+    });
+  });
+
+  describe('GEN-18: IVR-Reporting-Instrumentierung & UAT-Pfadmatrix aus FlowIR', () => {
+    it('derives deterministic UAT path matrix (JSON + CSV) and optional preparatory reporting hints without mutating productive Archy YAML', async () => {
+      const branchingMod = makeModule(
+        'GEN18_Branching_IVR',
+        `
+SECTION Start
+  IF TIME OF DAY = 08:00..18:00 THEN
+    IF date = Sys_HolidayList_Region THEN
+      GIVE RAN Holiday_Notice_DE
+      DISCONNECT
+    END IF
+    GIVE RAN Welcome_Main_DE
+    COLLECT DIGITS 1 INTO lv_choice
+    WHERE lv_choice EQUALS
+      VALUE 1 : QUEUE TO SKILLSET Sales_DE WITH PRIORITY 3
+      VALUE 2 : QUEUE TO SKILLSET Support_DE
+    END WHERE
+    DISCONNECT
+  ELSE
+    GIVE RAN Closed_Notice_DE
+    DISCONNECT
+  END IF
+`
+      );
+
+      const ws = buildScriptWorkspace([branchingMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        resolvedTargetConfig: {
+          enabled: true,
+          holidayLookupTarget: 'dataTable',
+          variableMappings: {
+            Sys_HolidayList_Region: {
+              enabled: true,
+              lookupTarget: 'dataTable',
+              dataTableName: 'DT_Holiday_DE',
+            },
+          },
+        },
+      });
+      const script = translated.scripts[0];
+
+      // 1. Direct FlowIR -> UAT path matrix
+      const matrix = buildUatPathMatrixFromFlowIR(script.flowIR);
+      expect(matrix.schemaVersion).toBe('1.0');
+      expect(matrix.artifactKind).toBe('flowir_uat_path_matrix');
+      expect(matrix.totalPaths).toBeGreaterThanOrEqual(3);
+      expect(matrix.paths.every((p) => p.pathId.startsWith('UAT-'))).toBe(true);
+      expect(matrix.paths.every((p) => p.trigger.includes('Inbound Call Entry'))).toBe(true);
+      expect(matrix.paths.some((p) => p.expectedOutcomeKind === 'transferToAcd')).toBe(true);
+      expect(matrix.paths.some((p) => p.expectedOutcomeKind === 'disconnect')).toBe(true);
+      expect(
+        matrix.paths.some(
+          (p) =>
+            p.expectedOutcomeKind === 'transferToAcd' &&
+            p.expectedTarget.includes('Sales_DE')
+        )
+      ).toBe(true);
+      expect(
+        matrix.paths.some((p) => p.conditionsAndInputs.length > 0 && p.conditionsSummary.length > 0)
+      ).toBe(true);
+
+      // 2. CSV serialization
+      const csv = formatUatPathMatrixCsv([matrix]);
+      expect(csv).toContain(
+        'path_id,flow_id,source_script,target_flow_type,trigger,conditions_and_inputs,expected_outcome_kind,expected_target,expected_outcome_summary,relevant_findings,generic_technical_fallback,test_status'
+      );
+      expect(csv).toContain('UAT-');
+      expect(csv).toContain('transferToAcd');
+
+      // 3. Optional preparatory reporting hints (NO forced KPIs, NO productive YAML injection)
+      const reportingPlan = buildReportingInstrumentationHintsFromFlowIR(script.flowIR);
+      expect(reportingPlan.schemaVersion).toBe('1.0');
+      expect(reportingPlan.artifactKind).toBe('optional_preparatory_reporting_hints');
+      expect(reportingPlan.productionKpiConfigured).toBe(false);
+      expect(reportingPlan.autoEmittedInArchyYaml).toBe(false);
+      expect(reportingPlan.supportedInTargetFlowType).toBe(true);
+      expect(reportingPlan.milestoneHints.length).toBeGreaterThanOrEqual(2);
+      expect(reportingPlan.milestoneHints.every((h) => h.archyAction === 'addFlowMilestone')).toBe(true);
+      expect(
+        reportingPlan.milestoneHints.every(
+          (h) =>
+            h.optionalPreparatoryHint === true &&
+            h.kpiPlaceholder === REPORTING_INSTRUMENTATION_PLACEHOLDERS.MILESTONE_KPI_NAME
+        )
+      ).toBe(true);
+      expect(reportingPlan.outcomeHints.length).toBeGreaterThanOrEqual(2);
+      expect(reportingPlan.outcomeHints.every((h) => h.archyAction === 'setFlowOutcome')).toBe(true);
+      expect(
+        reportingPlan.outcomeHints.every(
+          (h) =>
+            h.optionalPreparatoryHint === true &&
+            h.kpiPlaceholder === REPORTING_INSTRUMENTATION_PLACEHOLDERS.OUTCOME_KPI_NAME &&
+            h.suggestedValuePlaceholder === REPORTING_INSTRUMENTATION_PLACEHOLDERS.OUTCOME_VALUE
+        )
+      ).toBe(true);
+
+      // Productive Archy YAML must remain untouched and schema-valid
+      expect(script.archyYaml).not.toContain('addFlowMilestone');
+      expect(script.archyYaml).not.toContain('setFlowOutcome');
+      expect(script.yamlValidation.isValid).toBe(true);
+
+      // 4. Workspace export + admin-prerequisites.json + ZIP packaging
+      const uatExport = buildGenesysUatAndReportingExport(translated);
+      expect(uatExport.optionalPreparatoryOnly).toBe(true);
+      expect(uatExport.productionKpiConfigured).toBe(false);
+      expect(uatExport.counts.totalFlows).toBe(1);
+      expect(uatExport.counts.totalUatPaths).toBe(matrix.totalPaths);
+      expect(uatExport.counts.milestoneHintCount).toBe(reportingPlan.milestoneHints.length);
+      expect(uatExport.counts.outcomeHintCount).toBe(reportingPlan.outcomeHints.length);
+      expect(Object.keys(uatExport.files).sort()).toEqual([
+        'uat-reporting/reporting-instrumentation-hints.json',
+        'uat-reporting/uat-path-matrix.csv',
+        'uat-reporting/uat-path-matrix.json',
+      ]);
+
+      const prereq = buildGenesysAdminPrerequisitesExport(translated);
+      expect(prereq.uatAndReporting?.optionalPreparatoryOnly).toBe(true);
+      expect(prereq.uatAndReporting?.productionKpiConfigured).toBe(false);
+      expect(prereq.uatAndReporting?.artifactPaths).toContain('uat-reporting/uat-path-matrix.json');
+      expect(prereq.uatAndReporting?.artifactPaths).toContain('uat-reporting/uat-path-matrix.csv');
+      expect(prereq.uatAndReporting?.artifactPaths).toContain(
+        'uat-reporting/reporting-instrumentation-hints.json'
+      );
+      expect(prereq.uatAndReporting?.totalUatPaths).toBe(matrix.totalPaths);
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      expect(zip.file('uat-reporting/uat-path-matrix.json')).toBeTruthy();
+      expect(zip.file('uat-reporting/uat-path-matrix.csv')).toBeTruthy();
+      expect(zip.file('uat-reporting/reporting-instrumentation-hints.json')).toBeTruthy();
+      const readme = await zip.file('README.md')!.async('string');
+      expect(readme).toContain('UAT-Pfadmatrix & optionale Reporting-Hinweise');
+      expect(readme).toContain('uat-reporting/uat-path-matrix.json');
+      expect(readme).toContain('uat-reporting/reporting-instrumentation-hints.json');
+    });
+
+    it('emits transparent generic technical fallback test cases for uncertain conditions, open ends, or cyclic FlowIR paths', () => {
+      const uncertainIr: FlowIR = {
+        meta: {
+          flowId: 'GEN18_Uncertain_Flow',
+          version: '1.2',
+          sourceSystem: 'Avaya',
+          targetSystem: 'Genesys',
+          sourceScript: 'GEN18_Uncertain_Flow.s',
+          entryNodeId: 'N_ENTRY',
+          language: 'de-de',
+          targetFlowType: 'inboundCall',
+        },
+        variables: [],
+        nodes: [
+          {
+            id: 'N_ENTRY',
+            kind: 'entry',
+            name: 'Start',
+            terminal: false,
+            parameters: {},
+            sourceTrace: { script: 'GEN18_Uncertain_Flow.s', lineStart: 1, lineEnd: 1 },
+          },
+          {
+            id: 'N_DEC',
+            kind: 'decision',
+            name: 'Uncertain_Decision',
+            terminal: false,
+            parameters: {},
+            sourceTrace: { script: 'GEN18_Uncertain_Flow.s', lineStart: 2, lineEnd: 2 },
+            condition: { expr: 'true == true', sourceExpr: '' },
+          },
+          {
+            id: 'N_LOOP_STEP',
+            kind: 'action',
+            name: 'Cyclic_Step',
+            actionType: 'updateData',
+            terminal: false,
+            parameters: {},
+            sourceTrace: { script: 'GEN18_Uncertain_Flow.s', lineStart: 4, lineEnd: 4 },
+          },
+          {
+            id: 'N_OPEN',
+            kind: 'action',
+            name: 'Open_End_Action',
+            actionType: 'playAudio',
+            terminal: false,
+            parameters: {},
+            sourceTrace: { script: 'GEN18_Uncertain_Flow.s', lineStart: 7, lineEnd: 7 },
+          },
+        ],
+        transitions: [
+          { from: 'N_ENTRY', to: 'N_DEC', type: 'unconditional' },
+          { from: 'N_DEC', to: 'N_LOOP_STEP', type: 'whenTrue' },
+          { from: 'N_LOOP_STEP', to: 'N_DEC', type: 'unconditional' },
+          { from: 'N_DEC', to: 'N_OPEN', type: 'whenFalse' },
+        ],
+        dependencies: {
+          subflows: [],
+          commonModules: [],
+          dataActions: [],
+        },
+        findings: [
+          {
+            code: FINDING_CODES.DUMMY_CONDITION,
+            severity: 'WARN',
+            nodeId: 'N_DEC',
+            message: 'Dummy condition detected.',
+          },
+          {
+            code: FINDING_CODES.UNSTRUCTURED_GOTO_CYCLE,
+            severity: 'ERROR',
+            nodeId: 'N_LOOP_STEP',
+            message: 'Unstructured backward GOTO cycle.',
+          },
+        ],
+        renderingHints: {
+          genesys: {
+            preferReusableTasks: true,
+            preferDecisionNodes: true,
+            avoidGotoStyleSections: true,
+          },
+        },
+      };
+
+      const matrix = buildUatPathMatrixFromFlowIR(uncertainIr);
+      expect(matrix.totalPaths).toBe(2);
+      expect(matrix.genericFallbackCount).toBe(2);
+      expect(matrix.pathsWithFindingsCount).toBe(2);
+
+      const cyclicPath = matrix.paths.find((p) => p.expectedOutcomeKind === 'loopTruncated');
+      expect(cyclicPath).toBeDefined();
+      expect(cyclicPath!.isGenericTechnicalFallback).toBe(true);
+      expect(cyclicPath!.testStatus).toBe('requires_finding_clarification');
+      expect(cyclicPath!.relevantFindingCodes).toContain(FINDING_CODES.DUMMY_CONDITION);
+      expect(cyclicPath!.relevantFindingCodes).toContain(FINDING_CODES.UNSTRUCTURED_GOTO_CYCLE);
+      expect(cyclicPath!.genericFallbackReason).toBeTruthy();
+
+      const openEndPath = matrix.paths.find((p) => p.expectedOutcomeKind === 'openEnd');
+      expect(openEndPath).toBeDefined();
+      expect(openEndPath!.isGenericTechnicalFallback).toBe(true);
+      expect(openEndPath!.testStatus).toBe('requires_finding_clarification');
+      expect(openEndPath!.relevantFindingCodes).toContain(FINDING_CODES.DUMMY_CONDITION);
+    });
+
+    it('redacts hardcoded secrets across all generated UAT matrix and reporting hint files', async () => {
+      const secretMod = makeModule(
+        'GEN18_Secret_UAT',
+        `
+SECTION Start
+  ASSIGN "sk_live_UAT_SECRET_777" TO FlixCheck_Api_Key
+  SEND REQUEST FlixCheck_Service_Request
+  QUEUE TO SKILLSET Flix_Support
+`
+      );
+      const ws = buildScriptWorkspace([secretMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws);
+
+      const uatExport = buildGenesysUatAndReportingExport(translated);
+      for (const content of Object.values(uatExport.files)) {
+        expect(content).not.toContain('sk_live_UAT_SECRET_777');
+      }
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      for (const path of [
+        'uat-reporting/uat-path-matrix.json',
+        'uat-reporting/uat-path-matrix.csv',
+        'uat-reporting/reporting-instrumentation-hints.json',
+      ]) {
+        const txt = await zip.file(path)!.async('string');
+        expect(txt).not.toContain('sk_live_UAT_SECRET_777');
+      }
+    });
+  });
+
+  describe('Finishing: Legacy-Konsolidierung, GEN-12/13 Settings & GEN-15 Verify-UI', () => {
+    it('generateArchyYaml delegates 1:1 to renderArchyYamlFromFlowIR without a second YAML emitter', () => {
+      const mainMod = makeModule(
+        'FIN_Main_Flow',
+        `
+SECTION Start
+  SET LANGUAGE ENGLISH
+  GIVE RAN 1234
+  QUEUE TO SKILLSET Sales_DE WITH PRIORITY 2
+  GIVE MUSIC Hold_Song
+  WAIT 30
+  EXECUTE FIN_Sub_Helper
+`
+      );
+      const subMod = makeModule(
+        'FIN_Sub_Helper',
+        `
+SECTION Start
+  GIVE RAN 9999
+  RETURN
+`
+      );
+      const ws = buildScriptWorkspace([mainMod, subMod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'en-gb',
+        defaultCountryCallingCode: '+44',
+        targetDivision: 'EMEA_Support',
+        audioBindingMode: 'user_prompt_ref',
+        priorityMappingPolicy: {
+          mode: 'inverted_linear',
+          avayaScaleMax: 10,
+          genesysScaleMax: 100,
+        },
+        resolvedTargetConfig: {
+          enabled: true,
+          holidayLookupTarget: 'dataTable',
+        },
+      });
+
+      expect(translated.scripts.length).toBe(2);
+      for (const script of translated.scripts) {
+        expect(script.flowIR.meta.version).toBe('1.2');
+        expect(generateArchyYaml(script)).toBe(renderArchyYamlFromFlowIR(script.flowIR));
+        expect(script.generatedArchyYaml).toBe(renderArchyYamlFromFlowIR(script.flowIR));
+        expect(script.yamlValidation.isValid).toBe(true);
+      }
+      const mainScript = translated.scripts.find((s) => s.cleanName.includes('FIN_Main_Flow'))!;
+      expect(mainScript.archyYaml).toContain('division: "EMEA_Support"');
+      expect(mainScript.archyYaml).toContain('defaultLanguage: en-gb');
+      expect(mainScript.archyYaml).toContain('supportedLanguages:');
+      expect(mainScript.archyYaml).toContain('Prompt.S_1234');
+      expect(mainScript.archyYaml).toContain('lit: 89');
+    });
+
+    it('generateInQueueCompanionArchyYaml prefers FlowIR v1.2 metadata over MigrationFlowGraph diagnostics', () => {
+      const mod = makeModule(
+        'FIN_InQueue_Meta',
+        `
+SECTION Start
+  QUEUE TO SKILLSET Support_Queue
+  GIVE MUSIC Hold_Music_Main
+  WAIT 25
+`
+      );
+      const ws = buildScriptWorkspace([mod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'de-de',
+        targetDivision: 'Old_Div',
+        audioBindingMode: 'tts_placeholder',
+      });
+      const script = translated.scripts[0];
+      expect(script.flowIR.meta.inQueueSegments?.length).toBeGreaterThan(0);
+
+      // Mutate FlowIR v1.2 metadata independently from migrationGraph.diagnostics to prove FlowIR v1.2 wins
+      const mutatedScript = {
+        ...script,
+        flowIR: {
+          ...script.flowIR,
+          meta: {
+            ...script.flowIR.meta,
+            defaultLanguage: 'fr-fr',
+            language: 'fr-fr',
+            targetDivision: 'FlowIR_Primary_Div',
+            audioBindingMode: 'user_prompt_ref' as const,
+          },
+        },
+      };
+
+      const inQueueYaml = generateInQueueCompanionArchyYaml(mutatedScript);
+      expect(inQueueYaml).toBeDefined();
+      expect(inQueueYaml!).toContain('division: "FlowIR_Primary_Div"');
+      expect(inQueueYaml!).toContain('defaultLanguage: fr-fr');
+      expect(inQueueYaml!).toContain('Prompt.');
+    });
+
+    it('normalizeGenesysTranslateUiSettings sanitizes GEN-12/GEN-13 UI settings with safe defaults', () => {
+      expect(normalizeGenesysTranslateUiSettings(undefined)).toEqual(
+        DEFAULT_GENESYS_TRANSLATE_UI_SETTINGS
+      );
+
+      const normalized = normalizeGenesysTranslateUiSettings({
+        priorityMappingPolicy: {
+          mode: 'inverted_linear',
+          avayaScaleMax: 20,
+          genesysScaleMax: 500,
+        },
+        defaultLanguage: ' EN_GB ',
+        defaultCountryCallingCode: '43',
+        targetDivision: '  Austria_CX  ',
+        audioBindingMode: 'user_prompt_ref',
+      });
+
+      expect(normalized.priorityMappingPolicy).toEqual({
+        mode: 'inverted_linear',
+        avayaScaleMax: 20,
+        genesysScaleMax: 500,
+      });
+      expect(normalized.defaultLanguage).toBe('en-gb');
+      expect(normalized.defaultCountryCallingCode).toBe('+43');
+      expect(normalized.targetDivision).toBe('Austria_CX');
+      expect(normalized.audioBindingMode).toBe('user_prompt_ref');
+    });
+
+    it('Callflow.html and Inventory use FlowIR v1.2 labels and surface GEN-15 pending_archy_cli_verify honestly', () => {
+      const mod = makeModule(
+        'FIN_Verify_Html',
+        `
+SECTION Start
+  GIVE RAN 5001
+  QUEUE TO SKILLSET Service_Line
+`
+      );
+      const ws = buildScriptWorkspace([mod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'de-de',
+        targetDivision: 'Home',
+      });
+      const script = translated.scripts[0];
+
+      // Inventory findings carry FlowIR v1.2 label (never stale FlowIR v1.1)
+      const inv = buildWorkspaceInventory(ws, {
+        genesysTranslation: translated,
+        genesysDefaultLanguage: 'de-de',
+        genesysTargetDivision: 'Home',
+      });
+      for (const f of inv.genesysMigration?.findings || []) {
+        expect(f.sourceLabel).not.toBe('FlowIR v1.1');
+      }
+
+      // Callflow.html exposes FlowIR v1.2 labels + honest GEN-15 CLI-Verify status & command hint
+      const mermaidCode = buildScriptDetailMermaid(ws, mod.scriptNumber);
+      const graph = parseCallflowGraph(mermaidCode);
+      const html = generateInteractiveCallflowHtml(
+        'FIN_Verify_Html',
+        '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        graph,
+        'dark',
+        {
+          views: [
+            {
+              key: `script:${script.scriptNumber}`,
+              label: script.cleanName,
+              scriptNumber: script.scriptNumber,
+              svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+              graph,
+              genesysYamlValidation: {
+                isValid: script.yamlValidation.isValid,
+                errorCount: script.yamlValidation.errors.length,
+                warningCount: script.yamlValidation.warnings.length,
+                validScriptCount: 1,
+                totalScriptCount: 1,
+                verificationStatus: script.yamlValidation.verificationStatus,
+                requiresArchyCliVerification: script.yamlValidation.requiresArchyCliVerification,
+                cliVerifyCommandHint: script.yamlValidation.cliVerifyCommandHint,
+                orgDependencies: script.yamlValidation.orgDependencies,
+                errors: [],
+                warnings: [],
+              },
+            },
+          ],
+          activeViewKey: `script:${script.scriptNumber}`,
+        }
+      );
+
+      expect(html).not.toContain('flowIR v1.1');
+      expect(html).not.toContain('FlowIR v1.1');
+      expect(html).toContain('Avaya Mapping (flowIR v1.2)');
+      expect(html).toContain('CLI-Verify ausstehend');
+      expect(html).toContain('pending_archy_cli_verify');
+      expect(html).toContain('archy validate --file');
+      // 4-state ArchyVerificationStatus mapping includes explicit archy_cli_verified label without fabricating it
+      expect(html).toContain('Extern per Archy-CLI verifiziert (archy_cli_verified)');
+      expect(script.yamlValidation.verificationStatus).toBe('pending_archy_cli_verify');
+    });
+
+    it('Inventory fallback translation forwards GEN-12 priorityMappingPolicy alongside GEN-13 options', () => {
+      const mod = makeModule(
+        'FIN_Inv_Priority',
+        `
+SECTION Start
+  ASSIGN 1 TO PRIORITY
+  QUEUE TO SKILLSET Priority_Desk
+`
+      );
+      const ws = buildScriptWorkspace([mod]);
+
+      const directInv = buildWorkspaceInventory(ws, {
+        genesysPriorityMappingPolicy: {
+          mode: 'raw_with_mandatory_review',
+          avayaScaleMax: 6,
+          genesysScaleMax: 100,
+        },
+        genesysDefaultLanguage: 'en-gb',
+        genesysTargetDivision: 'UK_Div',
+      });
+      const invertedInv = buildWorkspaceInventory(ws, {
+        genesysPriorityMappingPolicy: {
+          mode: 'inverted_linear',
+          avayaScaleMax: 6,
+          genesysScaleMax: 100,
+        },
+        genesysDefaultLanguage: 'en-gb',
+        genesysTargetDivision: 'UK_Div',
+      });
+
+      const directWarnings = directInv.genesysMigration?.findings || [];
+      const invertedWarnings = invertedInv.genesysMigration?.findings || [];
+      expect(directInv.genesysMigration?.scripts).toHaveLength(1);
+      expect(invertedInv.genesysMigration?.scripts).toHaveLength(1);
+      // Direct mode keeps warning / raw priority mapping; inverted_linear emits explicit inversion note
+      const directCombined = directWarnings.map((f) => f.message).join(' ');
+      const invertedCombined = invertedWarnings.map((f) => f.message).join(' ');
+      expect(invertedCombined).not.toEqual(directCombined);
+    });
+
+    it('ZIP README documents active GEN-12/GEN-13 configuration alongside GEN-15 CLI-Verify status', async () => {
+      const mod = makeModule(
+        'FIN_Zip_Config',
+        `
+SECTION Start
+  GIVE RAN Welcome_Config
+  QUEUE TO SKILLSET Support_DACH
+`
+      );
+      const ws = buildScriptWorkspace([mod]);
+      const translated = translateAvayaWorkspaceToGenesys(ws, {
+        defaultLanguage: 'en-gb',
+        defaultCountryCallingCode: '+44',
+        targetDivision: 'UK_Service',
+        audioBindingMode: 'user_prompt_ref',
+        priorityMappingPolicy: {
+          mode: 'inverted_linear',
+          avayaScaleMax: 10,
+          genesysScaleMax: 500,
+        },
+      });
+
+      const zipBlob = await exportAllArchyYamlsZipBlob(translated);
+      const zip = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+      const readme = await zip.file('README.md')!.async('string');
+
+      expect(readme).toContain('Übersetzungs-Konfiguration (GEN-12/13)');
+      expect(readme).toContain('Sprache `en-gb`');
+      expect(readme).toContain('Landesvorwahl `+44`');
+      expect(readme).toContain('Division `UK_Service`');
+      expect(readme).toContain('Audio `user_prompt_ref`');
+      expect(readme).toContain('Prioritäts-Mapping `inverted_linear`');
+      expect(readme).toContain('Avaya 1..10 → Genesys max 500');
+    });
+
+    it('Offline-App recovery seed extraction preserves genesysTranslateSettings for JSON and HTML snapshots', async () => {
+      const mod = makeModule('FIN_Seed_Mod', 'SECTION Start\n  DISCONNECT\n');
+      const ws = buildScriptWorkspace([mod]);
+      const sampleTranslateSettings = {
+        priorityMappingPolicy: {
+          mode: 'inverted_linear',
+          avayaScaleMax: 6,
+          genesysScaleMax: 100,
+        },
+        defaultLanguage: 'fr-fr',
+        defaultCountryCallingCode: '+33',
+        targetDivision: 'France_CX',
+        audioBindingMode: 'user_prompt_ref',
+      };
+      const sampleOverrides = {
+        version: '1.0',
+        customYamlByScriptKey: {},
+        flowTypeOverridesByScriptKey: { fin_seed_mod: 'commonModule' },
+        targetClassificationOverrides: {},
+        holidayMappingOverrides: { enabled: true, holidayLookupTarget: 'dataAction', variableMappings: {} },
+      };
+
+      const seedPayload = {
+        diagramTitle: 'Seed Parity Test',
+        code: 'flowchart LR\n  A --> B',
+        scriptWorkspace: ws,
+        savedDiagrams: [],
+        genesysProjectOverrides: sampleOverrides,
+        genesysTranslateSettings: sampleTranslateSettings,
+      };
+
+      const jsonFile = new File([JSON.stringify(seedPayload)], 'Studio_Cache_Sicherung.json', {
+        type: 'application/json',
+      });
+      const extractedFromJson = await extractSeedFromRecoveryFile(jsonFile);
+      expect(extractedFromJson).not.toBeNull();
+      expect(extractedFromJson?.genesysProjectOverrides).toEqual(sampleOverrides);
+      expect(extractedFromJson?.genesysTranslateSettings).toEqual(sampleTranslateSettings);
+
+      const htmlSnapshot = `<!doctype html><html><head><script id="mermaid-offline-seed">window.__MERMAID_OFFLINE_SEED__ = ${JSON.stringify(seedPayload)};</script></head><body></body></html>`;
+      const htmlFile = new File([htmlSnapshot], 'Studio_Offline.html', { type: 'text/html' });
+      const extractedFromHtml = await extractSeedFromRecoveryFile(htmlFile);
+      expect(extractedFromHtml).not.toBeNull();
+      expect(extractedFromHtml?.genesysProjectOverrides).toEqual(sampleOverrides);
+      expect(extractedFromHtml?.genesysTranslateSettings).toEqual(sampleTranslateSettings);
+    });
+  });
+});
 
 
 

@@ -6009,6 +6009,8 @@ export interface WorkspaceResolutionState {
   masterScriptNumber?: string;
   nodeOffsets?: Record<string, NodePositionOffset>;
   treatUnresolvedAsEndpoint?: boolean;
+  customStructureMermaid?: string;
+  customStructureDirection?: 'TD' | 'LR';
 }
 
 /**
@@ -6871,6 +6873,12 @@ export function buildScriptWorkspace(
     masterChecklist,
     nodeOffsets: prevState?.nodeOffsets,
     treatUnresolvedAsEndpoint,
+    ...(prevState?.customStructureMermaid
+      ? { customStructureMermaid: prevState.customStructureMermaid }
+      : {}),
+    ...(prevState?.customStructureDirection === 'TD' || prevState?.customStructureDirection === 'LR'
+      ? { customStructureDirection: prevState.customStructureDirection }
+      : {}),
     updatedAt: Date.now(),
   };
 }

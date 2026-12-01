@@ -25,6 +25,8 @@ import {
   formatFolderReferenceKindLabel,
 } from '../utils/callflowFileImporter';
 import {
+  GenesysProjectOverrides,
+  GenesysTranslateUiSettings,
   GenesysWorkspaceTranslation,
   ResolvedTargetConfig,
   formatGenesysEffortLevel,
@@ -54,6 +56,8 @@ export interface InventoryModalProps {
   genesysTranslation?: GenesysWorkspaceTranslation | null;
   genesysCompatibilityStubMode?: boolean;
   genesysResolvedTargetConfig?: ResolvedTargetConfig;
+  genesysProjectOverrides?: GenesysProjectOverrides;
+  genesysTranslateSettings?: GenesysTranslateUiSettings;
   onJumpToScript?: (scriptNumber: string) => void;
 }
 
@@ -128,6 +132,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   genesysTranslation,
   genesysCompatibilityStubMode,
   genesysResolvedTargetConfig,
+  genesysProjectOverrides,
+  genesysTranslateSettings,
   onJumpToScript,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -190,6 +196,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       genesysTranslation: genesysTranslation || undefined,
       genesysCompatibilityStubMode,
       genesysResolvedTargetConfig,
+      genesysProjectOverrides,
+      genesysPriorityMappingPolicy: genesysTranslateSettings?.priorityMappingPolicy,
+      genesysDefaultLanguage: genesysTranslateSettings?.defaultLanguage,
+      genesysDefaultCountryCallingCode: genesysTranslateSettings?.defaultCountryCallingCode,
+      genesysTargetDivision: genesysTranslateSettings?.targetDivision || undefined,
+      genesysAudioBindingMode: genesysTranslateSettings?.audioBindingMode,
     });
   }, [
     isOpen,
@@ -199,6 +211,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     genesysTranslation,
     genesysCompatibilityStubMode,
     genesysResolvedTargetConfig,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
   ]);
 
   const matchesSearch = useCallback((item: InventoryItem, q: string): boolean => {
@@ -1642,7 +1656,22 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                                 )}
                               </td>
                               <td className="py-2 px-3 font-mono text-[11px] text-slate-300">
-                                {gs.archyFilename}
+                                <div>{gs.archyFilename}</div>
+                                {gs.inQueueArchyFilename && (
+                                  <div
+                                    className={`text-[10px] ${
+                                      gs.inQueueYamlValid === false
+                                        ? 'text-rose-400'
+                                        : 'text-cyan-300/90'
+                                    }`}
+                                  >
+                                    + {gs.inQueueArchyFilename} (
+                                    {gs.inQueueYamlValid === false
+                                      ? `${gs.inQueueYamlErrorCount || 0} Fehler`
+                                      : 'Valide'}
+                                    )
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap text-[11px] tabular-nums">
                                 <span className={gs.yamlValid ? 'text-emerald-400' : 'text-rose-400'}>

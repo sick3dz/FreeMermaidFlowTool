@@ -35,7 +35,19 @@ import {
   getEmbeddedInventoryAndGenesysZipRuntimeJs,
   WorkspaceInventoryBundle,
 } from './inventoryExporter';
+import {
+  AvayaStructureViewPayload,
+  getEmbeddedStructureMermaidRuntimeJs,
+} from './avayaStructureMermaid';
 import { AuditReport } from './auditCallflows';
+import {
+  GENESYS_FEASIBILITY_CATALOG,
+  GenesysDiagramNodeMeta,
+  GenesysFeasibilityPattern,
+  GenesysFlowFeasibilityReport,
+  GenesysTargetFlowType,
+} from './genesysFeasibilityGuide';
+import type { GenesysProjectOverrides } from './genesysMigrationAnalyzer';
 
 const RESERVED_KEYWORDS = new Set([
   'flowchart',
@@ -3771,7 +3783,16 @@ export interface InteractiveCallflowHtmlGenesysVariant {
   archyYaml?: string;
   archyYamlKey?: string;
   archyFilename?: string;
+  targetFlowType?: GenesysTargetFlowType;
+  flowTypeOverridden?: boolean;
+  isManuallyEditedYaml?: boolean;
+  inQueueArchyYaml?: string;
+  inQueueArchyYamlKey?: string;
+  inQueueArchyFilename?: string;
+  nodeMetaById?: Record<string, GenesysDiagramNodeMeta>;
+  feasibilityReport?: GenesysFlowFeasibilityReport;
   yamlValidation?: InteractiveCallflowHtmlView['genesysYamlValidation'];
+  inQueueYamlValidation?: InteractiveCallflowHtmlView['genesysYamlValidation'];
   flowIR?: unknown;
   flowIrKey?: string;
   flowIrJson?: string;
@@ -3790,6 +3811,7 @@ export interface InteractiveCallflowHtmlGenesysProfileSummary {
   compatibilityStubMode: boolean;
   resolvedTargetEnabled: boolean;
   holidayLookupTarget: 'dataAction' | 'dataTable';
+  projectOverrides?: GenesysProjectOverrides;
   summary: {
     totalScripts: number;
     lowCount: number;
@@ -3799,13 +3821,25 @@ export interface InteractiveCallflowHtmlGenesysProfileSummary {
     yamlValidScriptCount: number;
     yamlErrorCount: number;
     totalIrFindings: number;
+    totalWarnings?: number;
+    backwardGotoScripts?: number;
+    multiSkillsetScripts?: number;
+    brokenLinks?: number;
+    totalPrunedDeadPaths?: number;
+    totalNormalizedTargets?: number;
+    manuallyEditedScriptCount?: number;
+    flowTypeOverrideCount?: number;
   };
   masterGenesysMermaid?: string;
+  adminPrerequisites?: unknown;
   scripts: Array<{
     viewKey?: string;
     cleanName: string;
     scriptNumber: string;
     fileName: string;
+    targetFlowType?: GenesysTargetFlowType;
+    flowTypeOverridden?: boolean;
+    isManuallyEditedYaml?: boolean;
     archyFilename: string;
     archyYaml?: string;
     flowIR?: unknown;
@@ -3814,6 +3848,11 @@ export interface InteractiveCallflowHtmlGenesysProfileSummary {
     readinessReasons: string[];
     yamlValid: boolean;
     yamlErrorCount: number;
+    branchNodeCount?: number;
+    prunedDeadPathCount?: number;
+    inQueueArchyFilename?: string;
+    inQueueYamlValid?: boolean;
+    inQueueYamlErrorCount?: number;
   }>;
 }
 
@@ -3843,6 +3882,15 @@ export interface InteractiveCallflowHtmlView {
     warningCount: number;
     validScriptCount?: number;
     totalScriptCount?: number;
+    verificationStatus?:
+      | 'pending_archy_cli_verify'
+      | 'offline_heuristic_validated'
+      | 'archy_cli_verified'
+      | 'offline_validation_failed';
+    requiresArchyCliVerification?: boolean;
+    cliVerifyCommandHint?: string;
+    orgDependencies?: string[];
+    pendingCliVerifyCount?: number;
     errors: Array<{
       lineNumber: number;
       code: string;
@@ -3870,6 +3918,7 @@ export interface InteractiveCallflowHtmlAnalysisPayload {
   inventoryBundle?: WorkspaceInventoryBundle;
   auditReport?: AuditReport;
   auditMermaid?: string;
+  structureView?: AvayaStructureViewPayload;
   registry: CallflowResourceRegistry;
   routingMatrixRows: CallflowRoutingMatrixRow[];
   masterScriptNumber?: string;
@@ -3892,6 +3941,7 @@ export interface InteractiveCallflowHtmlOptions {
   genesysTextPool?: Record<string, string>;
   genesysVariantPool?: Record<string, InteractiveCallflowHtmlGenesysVariant>;
   genesysProfiles?: Partial<Record<GenesysProfileKey, InteractiveCallflowHtmlGenesysProfileSummary>>;
+  genesysFeasibilityCatalog?: GenesysFeasibilityPattern[];
 }
 
 function escapeHtmlText(str: string): string {
@@ -4091,6 +4141,7 @@ function pushChunkedAnalysisScripts(
     inventoryBundle: invBase,
     auditReport: analysis.auditReport || null,
     auditMermaid: analysis.auditMermaid || null,
+    structureView: analysis.structureView || null,
     registry: analysis.registry || null,
     routingMatrixRows: [],
     masterScriptNumber: analysis.masterScriptNumber || null,
@@ -4414,7 +4465,8 @@ export function generateInteractiveCallflowHtmlParts(
         genesysSvgPool: {},
         genesysTextPool: null,
         genesysVariantPool: null,
-        genesysProfiles: null
+        genesysProfiles: null,
+        genesysFeasibilityCatalog: null
       };
 
       window.__CF_LOAD_STEP__ = function (pct, label, detail) {
@@ -4534,6 +4586,9 @@ export function generateInteractiveCallflowHtmlParts(
       genesysTextPool: options?.genesysTextPool ? {} : null,
       genesysVariantPool: options?.genesysVariantPool ? {} : null,
       genesysProfiles: options?.genesysProfiles ? {} : null,
+      genesysFeasibilityCatalog: hasGenesysViews
+        ? options?.genesysFeasibilityCatalog || GENESYS_FEASIBILITY_CATALOG
+        : null,
     };
 
     parts.push('<script data-cf-chunk="1">__CF_SET_META__(', safeJsonLiteral(metaPayload), ');');
@@ -4854,6 +4909,235 @@ export function generateInteractiveCallflowHtmlParts(
       border-color: var(--border-strong);
       background: var(--bg-card);
       color: var(--text-muted);
+    }
+    .genesys-guide-btn {
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 6px;
+      border: 1px solid rgba(234, 88, 12, 0.55);
+      background: rgba(234, 88, 12, 0.16);
+      color: #fed7aa;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .genesys-guide-btn:hover {
+      background: rgba(234, 88, 12, 0.28);
+    }
+    html.light .genesys-guide-btn {
+      color: #9a3412;
+      background: rgba(234, 88, 12, 0.12);
+    }
+    .genesys-node-meta {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .genesys-node-meta-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .genesys-node-meta-cmd {
+      margin-top: 5px;
+      padding: 4px 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg-body);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      color: var(--text-main);
+      word-break: break-all;
+    }
+    .genesys-node-meta-params {
+      margin-top: 6px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg-body);
+      overflow: hidden;
+    }
+    .genesys-node-meta-param {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 7px;
+      border-bottom: 1px solid var(--border);
+      font-size: 10.5px;
+    }
+    .genesys-node-meta-param:last-child {
+      border-bottom: none;
+    }
+    .gf-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-body);
+    }
+    .gf-tab-list {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .gf-tab-btn {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .gf-tab-btn:hover {
+      color: var(--text-main);
+      background: var(--bg-card);
+    }
+    .gf-tab-btn.active {
+      background: #ea580c;
+      color: #ffffff;
+    }
+    .gf-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 18px 18px;
+    }
+    .gf-pattern {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .gf-pattern:first-child {
+      padding-top: 6px;
+    }
+    .gf-pattern:last-child {
+      border-bottom: none;
+    }
+    .gf-pattern-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .gf-pattern-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      margin: 0;
+    }
+    .gf-pattern-meta {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .gf-context-bar {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-body);
+      font-size: 11.5px;
+      color: var(--text-main);
+    }
+    .gf-steps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    @media (max-width: 720px) {
+      .gf-steps-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .gf-col-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+    .gf-list {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: var(--text-main);
+    }
+    .gf-list li {
+      margin-bottom: 3px;
+    }
+    .gf-pre {
+      margin: 5px 0 0;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-body);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-main);
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .gf-filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .gf-filter-btn {
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 500;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-body);
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gf-filter-btn.active {
+      border-color: rgba(234, 88, 12, 0.65);
+      background: rgba(234, 88, 12, 0.16);
+      color: var(--text-main);
+    }
+    .gf-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .gf-table th {
+      text-align: left;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      padding: 7px 8px 7px 0;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .gf-table td {
+      padding: 8px 8px 8px 0;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--text-main);
     }
     .genesys-drawer {
       display: none;
@@ -6571,6 +6855,7 @@ export function generateInteractiveCallflowHtmlParts(
         </div>
         <button type="button" id="btn-open-schedules" title="Extra Fenster: Übersicht aller Öffnungszeiten, Zeitprofile &amp; SondZeit-Pläne öffnen" style="padding:3px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid var(--amber-border);background:var(--amber-bg);color:var(--amber-text);cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;">Öffnungszeiten <span id="btn-open-schedules-count" style="font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums;"></span></button>
         <button type="button" id="btn-open-inventory" title="Asset-Inventar (Prompts, Skillsets, Rufnummern, Variablen, DB/APIs, Subflows, Zeiten &amp; Auffälligkeiten) inkl. Excel-, CSV- &amp; JSON-Export" style="padding:3px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok-text);cursor:pointer;display:none;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;">Inventar <span id="btn-open-inventory-count" style="font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums;"></span></button>
+        <button type="button" id="btn-open-structure" title="Avaya Strukturansicht (Organigramm / 4-Ebenen-Mermaid · offline editierbar mit Live-Preview)" style="padding:3px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid rgba(6,182,212,0.45);background:rgba(6,182,212,0.14);color:var(--text-main);cursor:pointer;display:none;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;">Strukturansicht <span id="btn-open-structure-badge" style="font-size:10px;font-family:ui-monospace,monospace;color:var(--amber-text);"></span></button>
         <button type="button" id="btn-global-search" title="Globale Suche über alle Skripte, DNIS, Queues &amp; Ansagen (Strg+K)" style="white-space:nowrap;">Suche <span style="opacity:0.65;font-family:ui-monospace,monospace;font-size:10px;">Strg+K</span></button>
         <button id="btn-master-back" style="display:none;" title="Zurück zur Master-Gesamtkarte (Ebene 1)">← Master-Karte</button>
         <button id="btn-welcome-home" style="display:none;" title="Zurück zur leeren Willkommensseite (Ansicht schließen)">Startseite</button>
@@ -6633,9 +6918,10 @@ export function generateInteractiveCallflowHtmlParts(
             </div>
           </div>
           <div class="genesys-subbar-right">
+            <button type="button" id="btn-genesys-feasibility" class="genesys-guide-btn" title="Genesys Architect &amp; Admin Lösungs-Leitfaden öffnen (Flow-Regeln, Umwege, YAML-Muster &amp; Admin-Checkliste)">Wie in Genesys möglich?</button>
             <button type="button" id="btn-genesys-yaml-toggle" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;">Archy YAML / IR</button>
             <button type="button" id="btn-genesys-yaml-download" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;background:#ea580c;border-color:#f97316;color:#fff;">Download .yaml</button>
-            <button type="button" id="btn-genesys-flowir-download" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;" title="Kanonisches FlowIR v1.1 als JSON herunterladen">flowIR (.json)</button>
+            <button type="button" id="btn-genesys-flowir-download" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;" title="Kanonisches FlowIR v1.2 als JSON herunterladen">flowIR (.json)</button>
             <button type="button" id="btn-genesys-zip-download" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;background:#059669;border-color:#10b981;color:#fff;" title="Alle Archy-YAMLs, flowIR-Graphen, README &amp; Übersicht für den aktuellen Modus als ZIP-Paket laden">Alle YAML (.zip)</button>
           </div>
         </div>
@@ -6647,11 +6933,15 @@ export function generateInteractiveCallflowHtmlParts(
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="seg-group" id="genesys-preview-mode-group">
                 <button type="button" class="seg-btn genesys-active" data-pmode="genesys">Genesys (Archy YAML)</button>
-                <button type="button" class="seg-btn" data-pmode="avaya">Avaya Mapping (flowIR v1.1)</button>
+                <button type="button" class="seg-btn" id="btn-genesys-pmode-inqueue" data-pmode="inqueue" style="display:none;">In-Queue Begleit-Flow</button>
+                <button type="button" class="seg-btn" data-pmode="avaya">Avaya Mapping (flowIR v1.2)</button>
               </div>
               <span id="genesys-yaml-filename" style="font-family:ui-monospace,monospace;font-size:11.5px;color:var(--text-main);font-weight:600;"></span>
             </div>
-            <button type="button" id="btn-genesys-yaml-copy" style="padding:3px 9px;font-size:11px;">Kopieren</button>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" id="btn-genesys-inqueue-download" style="display:none;padding:3px 9px;font-size:11px;font-weight:600;background:#0e7490;border-color:#06b6d4;color:#fff;">In-Queue .yaml</button>
+              <button type="button" id="btn-genesys-yaml-copy" style="padding:3px 9px;font-size:11px;">Kopieren</button>
+            </div>
           </div>
           <div id="genesys-mode-banner"></div>
           <div id="genesys-mode-report" class="genesys-summary-grid" style="display:none;"></div>
@@ -6797,6 +7087,28 @@ export function generateInteractiveCallflowHtmlParts(
     </aside>
   </main>
 
+  <!-- Genesys Machbarkeits- & Lösungs-Leitfaden Modal ("Wie in Genesys möglich?") -->
+  <div id="genesys-feasibility-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gf-modal-title">
+    <div class="modal-shell" style="max-width:980px;height:86vh;max-height:88vh;display:flex;flex-direction:column;">
+      <div class="modal-header">
+        <div style="min-width:0;flex:1;">
+          <h2 id="gf-modal-title" style="margin:0;font-size:14.5px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Wie in Genesys Cloud möglich?</h2>
+          <div id="gf-modal-subtitle" style="font-family:ui-monospace,monospace;font-size:11px;color:var(--text-muted);margin-top:3px;font-variant-numeric:tabular-nums;"></div>
+        </div>
+        <button type="button" id="btn-close-genesys-feasibility" style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--text-muted);cursor:pointer;font-size:14px;padding:3px 8px;flex-shrink:0;" title="Schließen (Esc)">✕</button>
+      </div>
+      <div class="gf-tabs">
+        <div class="gf-tab-list" id="gf-tab-list" role="tablist">
+          <button type="button" class="gf-tab-btn active" data-gftab="current" role="tab">Aktueller Flow (0)</button>
+          <button type="button" class="gf-tab-btn" data-gftab="catalog" role="tab">Lösungs-Katalog (12)</button>
+          <button type="button" class="gf-tab-btn" data-gftab="checklist" role="tab">Admin-Checkliste (0)</button>
+        </div>
+        <button type="button" id="btn-gf-copy-checklist" style="display:none;padding:4px 9px;font-size:11px;font-weight:600;">Als Markdown kopieren</button>
+      </div>
+      <div id="gf-modal-body" class="gf-body"></div>
+    </div>
+  </div>
+
   <!-- Dual-Audience Element Info Box Modal (Laie | IT-Profi) -->
   <div id="node-info-modal-overlay" class="modal-backdrop">
     <div class="modal-shell" style="max-width:780px;">
@@ -6910,6 +7222,52 @@ export function generateInteractiveCallflowHtmlParts(
       </div>
       <div id="modal-inv-cats" style="padding:8px 18px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg-header);flex-shrink:0;"></div>
       <div id="modal-inv-body" class="modal-body" style="padding:0;"></div>
+    </div>
+  </div>
+
+  <!-- Avaya Strukturansicht Modal (Offline Mermaid Editor + Live SVG Preview + Reset auf Auto) -->
+  <div id="structure-modal-overlay" class="modal-backdrop">
+    <div class="modal-shell" style="max-width:1380px;height:88vh;">
+      <div class="modal-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 style="margin:0;font-size:15px;color:var(--text-main);">Avaya Strukturansicht (Mermaid · Offline editierbar)</h2>
+            <span id="structure-status-badge" style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:4px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok-text);">Auto-generiert</span>
+          </div>
+          <div id="structure-modal-subtitle" style="font-size:11px;color:var(--text-muted);margin-top:2px;font-family:ui-monospace,monospace;">4-Ebenen-Struktur aus der Avaya-Logik</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="btn-structure-reset" style="padding:5px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;" title="Auf automatisch erzeugte Mermaid-Struktur zurücksetzen">Reset auf Auto</button>
+          <button type="button" id="btn-structure-copy" style="padding:5px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;">Mermaid kopieren</button>
+          <button type="button" id="btn-structure-dl-mmd" style="padding:5px 9px;font-size:11px;font-weight:600;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;">.mmd</button>
+          <button type="button" id="btn-structure-dl-svg" style="padding:5px 10px;font-size:11px;font-weight:700;border-radius:6px;border:none;background:#0891b2;color:#fff;cursor:pointer;">.svg</button>
+          <button type="button" id="btn-close-structure-modal" style="background:transparent;border:none;color:var(--text-muted);cursor:pointer;font-size:16px;padding:4px 8px;" title="Schließen (Esc)">✕</button>
+        </div>
+      </div>
+      <div style="flex:1;min-height:0;display:grid;grid-template-columns:minmax(320px,5fr) minmax(360px,7fr);overflow:hidden;">
+        <div style="display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border);background:var(--bg-input);">
+          <div style="padding:6px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+            <span style="font-weight:600;color:var(--text-main);">Mermaid-Code (live editierbar)</span>
+            <span>Lokal im Browser gespeichert</span>
+          </div>
+          <textarea id="structure-mermaid-editor" spellcheck="false" style="flex:1;min-height:0;width:100%;resize:none;border:none;outline:none;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.5;background:var(--bg-card);color:var(--text-main);box-sizing:border-box;"></textarea>
+          <div id="structure-editor-error" style="display:none;padding:6px 12px;border-top:1px solid var(--amber-border);background:var(--amber-bg);color:var(--amber-text);font-size:11px;font-family:ui-monospace,monospace;"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;min-height:0;background:var(--bg-canvas);">
+          <div style="padding:6px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;">
+            <span style="font-weight:600;color:var(--text-main);">Live-Vorschau (100 % offline)</span>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" id="btn-structure-zoom-out" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;">−</button>
+              <span id="structure-zoom-readout" style="font-family:ui-monospace,monospace;min-width:40px;text-align:center;color:var(--text-muted);">100%</span>
+              <button type="button" id="btn-structure-zoom-in" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;">+</button>
+              <button type="button" id="btn-structure-zoom-reset" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-main);cursor:pointer;">100%</button>
+            </div>
+          </div>
+          <div id="structure-preview-scroll" style="flex:1;min-height:0;overflow:auto;padding:16px;">
+            <div id="structure-svg-host" style="display:inline-block;transform-origin:0 0;"></div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -7174,6 +7532,7 @@ export function generateInteractiveCallflowHtmlParts(
       }
       const hydrated = Object.assign({}, rawVar);
       hydrated.archyYaml = resolveGenesysText(rawVar.archyYamlKey, rawVar.archyYaml);
+      hydrated.inQueueArchyYaml = resolveGenesysText(rawVar.inQueueArchyYamlKey, rawVar.inQueueArchyYaml);
       hydrated.flowIrJson = resolveGenesysText(rawVar.flowIrKey, rawVar.flowIrJson);
       if (rawVar.avayaReport) {
         hydrated.avayaReport = Object.assign({}, rawVar.avayaReport, {
@@ -7204,12 +7563,18 @@ export function generateInteractiveCallflowHtmlParts(
         const aggHolidayByLower = new Map();
         let validScriptCount = 0;
         let totalScriptCount = 0;
+        let manuallyEditedCount = 0;
+        let flowTypeOverrideCount = 0;
+        let pendingCliVerifyCount = 0;
+        const aggOrgDeps = new Set();
         for (let i = 0; i < PAYLOAD.views.length; i++) {
           const sv = PAYLOAD.views[i];
           if (!sv || !sv.scriptNumber) continue;
           const sRaw = resolveRawGenesysVariantForProfile(sv, activeGenesysProfile);
           if (!sRaw) continue;
           totalScriptCount += 1;
+          if (sRaw.isManuallyEditedYaml) manuallyEditedCount += 1;
+          if (sRaw.flowTypeOverridden) flowTypeOverrideCount += 1;
           const sFileLabel = sRaw.archyFilename || sv.scriptNumber;
           if (Array.isArray(sRaw.warnings)) {
             for (let w = 0; w < sRaw.warnings.length; w++) {
@@ -7222,16 +7587,64 @@ export function generateInteractiveCallflowHtmlParts(
               });
             }
           }
-          if (sRaw.yamlValidation) {
-            if (sRaw.yamlValidation.isValid) validScriptCount += 1;
-            if (Array.isArray(sRaw.yamlValidation.errors)) {
+          const hasMainVal = Boolean(sRaw.yamlValidation);
+          const hasInqVal = Boolean(sRaw.inQueueYamlValidation);
+          if (hasMainVal || hasInqVal) {
+            const mainOk = !sRaw.yamlValidation || Boolean(sRaw.yamlValidation.isValid);
+            const inqOk = !sRaw.inQueueYamlValidation || Boolean(sRaw.inQueueYamlValidation.isValid);
+            if (mainOk && inqOk) validScriptCount += 1;
+            const needsCli =
+              (sRaw.yamlValidation &&
+                (sRaw.yamlValidation.requiresArchyCliVerification ||
+                  sRaw.yamlValidation.verificationStatus === 'pending_archy_cli_verify')) ||
+              (sRaw.inQueueYamlValidation &&
+                (sRaw.inQueueYamlValidation.requiresArchyCliVerification ||
+                  sRaw.inQueueYamlValidation.verificationStatus === 'pending_archy_cli_verify'));
+            if (needsCli) pendingCliVerifyCount += 1;
+            if (sRaw.yamlValidation && Array.isArray(sRaw.yamlValidation.orgDependencies)) {
+              for (let d = 0; d < sRaw.yamlValidation.orgDependencies.length; d++) {
+                aggOrgDeps.add(sRaw.yamlValidation.orgDependencies[d]);
+              }
+            }
+            if (sRaw.inQueueYamlValidation && Array.isArray(sRaw.inQueueYamlValidation.orgDependencies)) {
+              for (let d = 0; d < sRaw.inQueueYamlValidation.orgDependencies.length; d++) {
+                aggOrgDeps.add(sRaw.inQueueYamlValidation.orgDependencies[d]);
+              }
+            }
+            if (sRaw.yamlValidation && Array.isArray(sRaw.yamlValidation.errors)) {
               for (let e = 0; e < sRaw.yamlValidation.errors.length; e++) {
                 aggYamlErrors.push(sRaw.yamlValidation.errors[e]);
               }
             }
-            if (Array.isArray(sRaw.yamlValidation.warnings)) {
+            if (sRaw.yamlValidation && Array.isArray(sRaw.yamlValidation.warnings)) {
               for (let w = 0; w < sRaw.yamlValidation.warnings.length; w++) {
                 aggYamlWarnings.push(sRaw.yamlValidation.warnings[w]);
+              }
+            }
+            if (sRaw.inQueueYamlValidation && Array.isArray(sRaw.inQueueYamlValidation.errors)) {
+              for (let e = 0; e < sRaw.inQueueYamlValidation.errors.length; e++) {
+                const errItem = sRaw.inQueueYamlValidation.errors[e];
+                aggYamlErrors.push(
+                  errItem && errItem.fileName
+                    ? errItem
+                    : Object.assign(
+                        { fileName: sRaw.inQueueArchyFilename || (sFileLabel + '_InQueue.yaml') },
+                        errItem
+                      )
+                );
+              }
+            }
+            if (sRaw.inQueueYamlValidation && Array.isArray(sRaw.inQueueYamlValidation.warnings)) {
+              for (let w = 0; w < sRaw.inQueueYamlValidation.warnings.length; w++) {
+                const warnItem = sRaw.inQueueYamlValidation.warnings[w];
+                aggYamlWarnings.push(
+                  warnItem && warnItem.fileName
+                    ? warnItem
+                    : Object.assign(
+                        { fileName: sRaw.inQueueArchyFilename || (sFileLabel + '_InQueue.yaml') },
+                        warnItem
+                      )
+                );
               }
             }
           } else {
@@ -7256,17 +7669,35 @@ export function generateInteractiveCallflowHtmlParts(
         }
         const agg = {
           svgKey: rawVar.svgKey,
+          targetFlowType: rawVar.targetFlowType || 'inboundCall',
+          isManuallyEditedYaml: manuallyEditedCount > 0,
+          manuallyEditedCount: manuallyEditedCount,
+          flowTypeOverrideCount: flowTypeOverrideCount,
+          nodeMetaById: rawVar.nodeMetaById || null,
+          feasibilityReport: rawVar.feasibilityReport || null,
           readiness: rawVar.readiness,
           readinessReasons: rawVar.readinessReasons || [],
           warnings: aggWarnings,
           archyYaml: primaryHydrated ? primaryHydrated.archyYaml : '',
           archyFilename: primaryHydrated ? primaryHydrated.archyFilename : '',
+          inQueueArchyYaml: primaryHydrated ? primaryHydrated.inQueueArchyYaml : '',
+          inQueueArchyFilename: primaryHydrated ? primaryHydrated.inQueueArchyFilename : '',
           yamlValidation: {
             isValid: aggYamlErrors.length === 0,
             errorCount: aggYamlErrors.length,
             warningCount: aggYamlWarnings.length,
             validScriptCount: validScriptCount,
             totalScriptCount: totalScriptCount,
+            verificationStatus:
+              aggYamlErrors.length > 0
+                ? 'offline_validation_failed'
+                : pendingCliVerifyCount > 0
+                ? 'pending_archy_cli_verify'
+                : 'offline_heuristic_validated',
+            requiresArchyCliVerification: aggYamlErrors.length === 0 && pendingCliVerifyCount > 0,
+            pendingCliVerifyCount: pendingCliVerifyCount,
+            orgDependencies: Array.from(aggOrgDeps).sort(),
+            cliVerifyCommandHint: 'archy validate --file <flow>.yaml',
             errors: aggYamlErrors,
             warnings: aggYamlWarnings,
           },
@@ -7485,6 +7916,7 @@ export function generateInteractiveCallflowHtmlParts(
 
 ${getEmbeddedOpeningHoursExportRuntimeJs()}
 ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
+${getEmbeddedStructureMermaidRuntimeJs()}
 
     function switchAsideTab(tabId) {
       activeAsideTab = tabId;
@@ -8467,6 +8899,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     const btnGenesysHolidayToggle = document.getElementById('btn-genesys-holiday-toggle');
     const genesysHolidayTargetGroup = document.getElementById('genesys-holiday-target-group');
     const btnGenesysHolidayMappings = document.getElementById('btn-genesys-holiday-mappings');
+    const btnGenesysFeasibility = document.getElementById('btn-genesys-feasibility');
     const btnGenesysYamlToggle = document.getElementById('btn-genesys-yaml-toggle');
     const btnGenesysYamlDownload = document.getElementById('btn-genesys-yaml-download');
     const btnGenesysFlowIrDownload = document.getElementById('btn-genesys-flowir-download');
@@ -8476,17 +8909,288 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     const genesysWarningsDrawer = document.getElementById('genesys-warnings-drawer');
     const genesysYamlDrawer = document.getElementById('genesys-yaml-drawer');
     const genesysPreviewModeGroup = document.getElementById('genesys-preview-mode-group');
+    const btnGenesysPmodeInqueue = document.getElementById('btn-genesys-pmode-inqueue');
+    const btnGenesysInqueueDownload = document.getElementById('btn-genesys-inqueue-download');
     const genesysYamlFilename = document.getElementById('genesys-yaml-filename');
     const genesysModeBanner = document.getElementById('genesys-mode-banner');
     const genesysModeReport = document.getElementById('genesys-mode-report');
     const genesysYamlCode = document.getElementById('genesys-yaml-code');
     const btnGenesysYamlCopy = document.getElementById('btn-genesys-yaml-copy');
+    const genesysFeasibilityOverlay = document.getElementById('genesys-feasibility-overlay');
+    const gfModalTitle = document.getElementById('gf-modal-title');
+    const gfModalSubtitle = document.getElementById('gf-modal-subtitle');
+    const gfTabList = document.getElementById('gf-tab-list');
+    const gfModalBody = document.getElementById('gf-modal-body');
+    const btnCloseGenesysFeasibility = document.getElementById('btn-close-genesys-feasibility');
+    const btnGfCopyChecklist = document.getElementById('btn-gf-copy-checklist');
+    let gfActiveTab = 'current';
+    let gfSearchQuery = '';
+    let gfLevelFilter = 'all';
+
+    const GENESYS_FLOW_TYPE_NAMES = {
+      inboundCall: 'Inbound Call Flow',
+      commonModule: 'Common Module Flow',
+      inqueueCall: 'In-Queue Call Flow',
+    };
+
+    function copyTextOfflineSafe(text, onDone) {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { if (onDone) onDone(); }).catch(function () {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); if (onDone) onDone(); } catch {}
+          document.body.removeChild(ta);
+        });
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); if (onDone) onDone(); } catch {}
+        document.body.removeChild(ta);
+      }
+    }
+
+    function getActiveGenesysFeasibilityReport() {
+      const viewObj = viewsByKey.get(activeViewKey);
+      const variant = getActiveGenesysVariant(viewObj);
+      if (variant && variant.feasibilityReport) return variant.feasibilityReport;
+      return {
+        scope: isMasterViewKey(activeViewKey) ? 'workspace' : 'script',
+        targetFlowType: (variant && variant.targetFlowType) || 'inboundCall',
+        hasInQueueCompanion: Boolean(variant && variant.inQueueArchyYaml),
+        detectedItems: [],
+        adminChecklist: [],
+        counts: { totalDetected: 0, adminOrSplit: 0, redesign: 0, direct: 0, adminObjects: 0 },
+      };
+    }
+
+    function renderGfPatternCardHtml(pattern, contextHtml) {
+      const lvlColor = pattern.feasibility === 'direct'
+        ? 'var(--ok-text)'
+        : pattern.feasibility === 'redesign'
+          ? 'var(--warn-text)'
+          : 'var(--err-text)';
+      const archLis = (pattern.architectSteps || []).map(function (s) {
+        return '<li>' + escapeHtml(s) + '</li>';
+      }).join('');
+      const admLis = (pattern.adminSteps || []).map(function (s) {
+        return '<li>' + escapeHtml(s) + '</li>';
+      }).join('');
+      return '<div class="gf-pattern">'
+        + '<div class="gf-pattern-head">'
+          + '<div style="min-width:0;">'
+            + '<h3 class="gf-pattern-title">' + escapeHtml(pattern.title) + '</h3>'
+            + '<div class="gf-pattern-meta">'
+              + '<span>' + escapeHtml(pattern.category) + '</span>'
+              + '<span style="margin:0 6px;opacity:0.5;">·</span>'
+              + '<span style="font-weight:600;color:' + lvlColor + ';">' + escapeHtml(pattern.feasibilityLabel) + '</span>'
+              + '<span style="margin:0 6px;opacity:0.5;">·</span>'
+              + '<span style="font-family:ui-monospace,monospace;">Avaya: ' + escapeHtml(pattern.avayaTrigger) + '</span>'
+            + '</div>'
+          + '</div>'
+          + '<button type="button" class="btn-gf-copy-yaml" data-pattern-id="' + escapeHtml(pattern.id) + '" style="padding:4px 9px;font-size:11px;font-weight:600;white-space:nowrap;flex-shrink:0;">YAML kopieren</button>'
+        + '</div>'
+        + '<p style="margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--text-main);">' + escapeHtml(pattern.genesysRuleReason) + '</p>'
+        + (contextHtml || '')
+        + '<div class="gf-steps-grid">'
+          + '<div><div class="gf-col-label">Umsetzung in Genesys Architect</div><ol class="gf-list">' + archLis + '</ol></div>'
+          + '<div><div class="gf-col-label">Voraussetzung in Genesys Admin</div><ul class="gf-list">' + admLis + '</ul></div>'
+        + '</div>'
+        + '<div style="margin-top:10px;">'
+          + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">'
+            + '<span class="gf-col-label" style="margin:0;">Archy YAML Muster</span>'
+            + (pattern.archyCliNote ? '<span style="font-size:10.5px;color:var(--text-muted);">' + escapeHtml(pattern.archyCliNote) + '</span>' : '')
+          + '</div>'
+          + '<pre class="gf-pre">' + escapeHtml(pattern.yamlSnippet || '') + '</pre>'
+        + '</div>'
+      + '</div>';
+    }
+
+    function renderGenesysFeasibilityModal() {
+      if (!genesysFeasibilityOverlay || !gfModalBody) return;
+      const catalog = Array.isArray(PAYLOAD.genesysFeasibilityCatalog) ? PAYLOAD.genesysFeasibilityCatalog : [];
+      const byId = {};
+      catalog.forEach(function (p) { byId[p.id] = p; });
+      const report = getActiveGenesysFeasibilityReport();
+      const viewObj = viewsByKey.get(activeViewKey);
+      const scopeLabel = isMasterViewKey(activeViewKey)
+        ? 'Gesamt-Workspace (Master)'
+        : ((viewObj && viewObj.label) || 'Genesys Flow');
+
+      if (gfModalTitle) {
+        gfModalTitle.textContent = 'Wie in Genesys Cloud möglich? — ' + scopeLabel;
+      }
+      if (gfModalSubtitle) {
+        const ftName = GENESYS_FLOW_TYPE_NAMES[report.targetFlowType] || 'Inbound Call Flow';
+        gfModalSubtitle.textContent =
+          'Ziel-Flow: ' + ftName
+          + ' · ' + (report.counts ? report.counts.totalDetected : 0) + ' erkannte Muster'
+          + ' · ' + (report.counts ? report.counts.adminOrSplit : 0) + ' Flow-Split/Admin'
+          + ' · ' + (report.counts ? report.counts.redesign : 0) + ' Umbau'
+          + ' · ' + (report.counts ? report.counts.adminObjects : 0) + ' Admin-Objekte';
+      }
+      if (gfTabList) {
+        gfTabList.querySelectorAll('.gf-tab-btn').forEach(function (b) {
+          const t = b.getAttribute('data-gftab');
+          b.classList.toggle('active', t === gfActiveTab);
+          if (t === 'current') b.textContent = 'Aktueller Flow (' + (report.counts ? report.counts.totalDetected : 0) + ')';
+          if (t === 'catalog') b.textContent = 'Lösungs-Katalog (' + catalog.length + ')';
+          if (t === 'checklist') b.textContent = 'Admin-Checkliste (' + (report.counts ? report.counts.adminObjects : 0) + ')';
+        });
+      }
+      if (btnGfCopyChecklist) {
+        btnGfCopyChecklist.style.display = (gfActiveTab === 'checklist' && report.adminChecklist && report.adminChecklist.length > 0) ? 'inline-flex' : 'none';
+      }
+
+      if (gfActiveTab === 'current') {
+        const items = report.detectedItems || [];
+        if (!items.length) {
+          gfModalBody.innerHTML =
+            '<div style="padding:36px 16px;text-align:center;">'
+            + '<div style="font-size:13.5px;font-weight:600;color:var(--text-main);">Keine besonderen Genesys-Regel-Umwege erforderlich</div>'
+            + '<p style="max-width:460px;margin:8px auto 0;font-size:12px;line-height:1.5;color:var(--text-muted);">Der aktuelle Flow enthält keine Avaya-Konstrukte, die einen Flow-Split (In-Queue / Common Module) oder einen Umbau in Architect erzwingen.</p>'
+            + '<button type="button" id="btn-gf-open-catalog" style="margin-top:14px;padding:6px 12px;font-size:11.5px;font-weight:600;">Gesamten Lösungs-Katalog öffnen</button>'
+            + '</div>';
+          const openCatBtn = gfModalBody.querySelector('#btn-gf-open-catalog');
+          if (openCatBtn) {
+            openCatBtn.addEventListener('click', function () {
+              gfActiveTab = 'catalog';
+              renderGenesysFeasibilityModal();
+            });
+          }
+        } else {
+          gfModalBody.innerHTML = items.map(function (it) {
+            const pat = byId[it.patternId];
+            if (!pat) return '';
+            const scHtml = (it.affectedScripts || []).slice(0, 8).map(function (sc) {
+              const lTxt = (sc.lines && sc.lines.length) ? ' (Z. ' + sc.lines.slice(0, 5).join(', ') + (sc.lines.length > 5 ? '…' : '') + ')' : '';
+              const canJump = report.scope === 'workspace' && sc.scriptNumber && PAYLOAD.viewKeyByScriptNumber && PAYLOAD.viewKeyByScriptNumber[sc.scriptNumber];
+              if (canJump) {
+                return '<button type="button" class="btn-gf-jump-script" data-jump-script="' + escapeHtml(sc.scriptNumber) + '" style="background:transparent;border:none;padding:0;color:#fb923c;font-family:ui-monospace,monospace;font-size:11px;cursor:pointer;text-decoration:underline;">' + escapeHtml(sc.cleanName) + ' →</button><span style="color:var(--text-muted);font-family:ui-monospace,monospace;font-size:11px;">' + escapeHtml(lTxt) + '</span>';
+              }
+              return '<span style="font-family:ui-monospace,monospace;font-size:11px;color:var(--text-main);">' + escapeHtml(sc.cleanName) + '</span><span style="color:var(--text-muted);font-family:ui-monospace,monospace;font-size:11px;">' + escapeHtml(lTxt) + '</span>';
+            }).join('<span style="margin:0 6px;color:var(--text-muted);">·</span>');
+            const ctxHtml = '<div class="gf-context-bar">'
+              + '<div>Erkannt im aktuellen Scope: <strong style="font-family:ui-monospace,monospace;color:#fb923c;">' + (it.occurrences || 1) + '×</strong> · ' + escapeHtml(it.contextSummary || '') + '</div>'
+              + (scHtml ? '<div style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;">' + scHtml + '</div>' : '')
+              + '</div>';
+            return renderGfPatternCardHtml(pat, ctxHtml);
+          }).join('');
+        }
+      } else if (gfActiveTab === 'catalog') {
+        const q = (gfSearchQuery || '').trim().toLowerCase();
+        const filtered = catalog.filter(function (p) {
+          if (gfLevelFilter !== 'all' && p.feasibility !== gfLevelFilter) return false;
+          if (!q) return true;
+          return (p.title || '').toLowerCase().indexOf(q) >= 0
+            || (p.category || '').toLowerCase().indexOf(q) >= 0
+            || (p.avayaTrigger || '').toLowerCase().indexOf(q) >= 0
+            || (p.genesysRuleReason || '').toLowerCase().indexOf(q) >= 0
+            || (p.yamlSnippet || '').toLowerCase().indexOf(q) >= 0;
+        });
+        const filtersHtml =
+          '<div class="gf-filter-row">'
+          + '<input type="text" id="gf-catalog-search" value="' + escapeHtml(gfSearchQuery) + '" placeholder="Nach Avaya-Befehl, Architect-Action oder Thema suchen…" style="flex:1;min-width:220px;padding:6px 10px;font-size:12px;" />'
+          + '<div style="display:flex;gap:5px;flex-wrap:wrap;">'
+            + '<button type="button" class="gf-filter-btn' + (gfLevelFilter === 'all' ? ' active' : '') + '" data-gflvl="all">Alle</button>'
+            + '<button type="button" class="gf-filter-btn' + (gfLevelFilter === 'admin_or_split' ? ' active' : '') + '" data-gflvl="admin_or_split">Flow-Split / Admin</button>'
+            + '<button type="button" class="gf-filter-btn' + (gfLevelFilter === 'redesign' ? ' active' : '') + '" data-gflvl="redesign">Umbau nötig</button>'
+            + '<button type="button" class="gf-filter-btn' + (gfLevelFilter === 'direct' ? ' active' : '') + '" data-gflvl="direct">Direkt</button>'
+          + '</div>'
+          + '</div>';
+        const listHtml = filtered.length
+          ? filtered.map(function (p) { return renderGfPatternCardHtml(p, ''); }).join('')
+          : '<div style="padding:28px;text-align:center;font-size:12px;color:var(--text-muted);">Keine passenden Einträge im Lösungs-Katalog gefunden.</div>';
+        gfModalBody.innerHTML = filtersHtml + '<div>' + listHtml + '</div>';
+        const searchInput = gfModalBody.querySelector('#gf-catalog-search');
+        if (searchInput) {
+          searchInput.addEventListener('input', function () {
+            gfSearchQuery = searchInput.value || '';
+            const pos = searchInput.selectionStart || gfSearchQuery.length;
+            renderGenesysFeasibilityModal();
+            const nextInput = gfModalBody.querySelector('#gf-catalog-search');
+            if (nextInput) { nextInput.focus(); try { nextInput.setSelectionRange(pos, pos); } catch {} }
+          });
+        }
+        gfModalBody.querySelectorAll('.gf-filter-btn').forEach(function (fb) {
+          fb.addEventListener('click', function () {
+            gfLevelFilter = fb.getAttribute('data-gflvl') || 'all';
+            renderGenesysFeasibilityModal();
+          });
+        });
+      } else {
+        const rows = report.adminChecklist || [];
+        if (!rows.length) {
+          gfModalBody.innerHTML = '<div style="padding:28px;text-align:center;font-size:12px;color:var(--text-muted);">Für den aktuellen Scope wurden keine separaten Genesys Admin-Objekte erkannt.</div>';
+        } else {
+          gfModalBody.innerHTML =
+            '<table class="gf-table"><thead><tr><th>Objekttyp</th><th>Objektname</th><th>Genutzt von</th><th>Voraussetzung / Maßnahme</th></tr></thead><tbody>'
+            + rows.map(function (r) {
+                const scriptsStr = (r.usedByScripts || []).slice(0, 4).join(', ')
+                  + ((r.usedByScripts || []).length > 4 ? ' (+' + ((r.usedByScripts || []).length - 4) + ')' : '');
+                return '<tr>'
+                  + '<td style="white-space:nowrap;font-weight:600;">' + escapeHtml(r.objectType || '') + '</td>'
+                  + '<td style="font-family:ui-monospace,monospace;color:#fb923c;word-break:break-all;">' + escapeHtml(r.name || '') + '</td>'
+                  + '<td style="font-family:ui-monospace,monospace;color:var(--text-muted);">' + escapeHtml(scriptsStr) + '</td>'
+                  + '<td style="line-height:1.45;">' + escapeHtml(r.actionNote || '') + '</td>'
+                  + '</tr>';
+              }).join('')
+            + '</tbody></table>';
+        }
+      }
+
+      gfModalBody.querySelectorAll('.btn-gf-copy-yaml').forEach(function (cb) {
+        cb.addEventListener('click', function () {
+          const pid = cb.getAttribute('data-pattern-id');
+          const pat = pid && byId[pid];
+          if (!pat || !pat.yamlSnippet) return;
+          copyTextOfflineSafe(pat.yamlSnippet, function () {
+            cb.textContent = 'Kopiert';
+            setTimeout(function () { cb.textContent = 'YAML kopieren'; }, 1800);
+          });
+        });
+      });
+
+      gfModalBody.querySelectorAll('.btn-gf-jump-script').forEach(function (jb) {
+        jb.addEventListener('click', function () {
+          const sc = jb.getAttribute('data-jump-script');
+          if (sc && PAYLOAD.viewKeyByScriptNumber && PAYLOAD.viewKeyByScriptNumber[sc]) {
+            closeGenesysFeasibilityModal();
+            switchView(PAYLOAD.viewKeyByScriptNumber[sc]);
+          }
+        });
+      });
+    }
+
+    function openGenesysFeasibilityModal() {
+      if (!genesysFeasibilityOverlay) return;
+      const report = getActiveGenesysFeasibilityReport();
+      gfActiveTab = (report.detectedItems && report.detectedItems.length > 0) ? 'current' : 'catalog';
+      gfSearchQuery = '';
+      gfLevelFilter = 'all';
+      genesysFeasibilityOverlay.style.display = 'flex';
+      renderGenesysFeasibilityModal();
+    }
+
+    function closeGenesysFeasibilityModal() {
+      if (genesysFeasibilityOverlay) genesysFeasibilityOverlay.style.display = 'none';
+    }
 
     const GENESYS_FINDING_CAT_ORDER = [
-      'provenance', 'expression_review', 'holiday_logic', 'terminality',
-      'subflow', 'wait_hint', 'reference', 'scope', 'reachability', 'cleanup'
+      'security', 'integration', 'provenance', 'expression_review', 'holiday_logic',
+      'terminality', 'subflow', 'wait_hint', 'reference', 'scope', 'reachability', 'cleanup'
     ];
     const GENESYS_FINDING_CAT_LABELS = {
+      security: 'Security & Secrets',
+      integration: 'FlixCheck & Integrationen',
       provenance: 'Provenance',
       expression_review: 'Expression Review',
       holiday_logic: 'Holiday Logic',
@@ -8643,7 +9347,8 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           genesysHolidayDrawer.innerHTML = '';
         } else {
           genesysHolidayDrawer.innerHTML =
-            '<div style="font-size:11.5px;font-weight:600;color:var(--text-main);margin-bottom:6px;">Erkannte Feiertags-DB-Variablen (' + holidayMappings.length + ') · Aktiver Zielmodus: ' + (isHolidayEnabled ? (holidayTarget === 'dataTable' ? 'Data Table' : 'Data Action') : 'Strict Holiday Review (kein Mapping)') + '</div>'
+            '<div style="font-size:11px;padding:6px 9px;margin-bottom:8px;border-radius:6px;border:1px solid var(--border);background:rgba(14,116,144,0.12);color:var(--text-muted);"><strong>Read-Only-Ansicht (HTML-Snapshot):</strong> Diese Offline-Ansicht zeigt die vorberechneten Profil-Snapshots. Individuelle Overrides pro Variable können nur im Studio konfiguriert werden.</div>'
+            + '<div style="font-size:11.5px;font-weight:600;color:var(--text-main);margin-bottom:6px;">Erkannte Feiertags-DB-Variablen (' + holidayMappings.length + ') · Aktiver Zielmodus: ' + (isHolidayEnabled ? (holidayTarget === 'dataTable' ? 'Data Table' : 'Data Action') : 'Strict Holiday Review (kein Mapping)') + '</div>'
             + '<table class="inv-table"><thead><tr><th>Avaya-Variable</th><th>Genesys Ziel-Typ</th><th>Action / Data Table</th><th>Boolean-Variable</th><th>Ersetzter Subflow</th></tr></thead><tbody>'
             + holidayMappings.map(function (m) {
                 const tLabel = m.lookupTarget === 'dataTable' ? 'Data Table' : m.lookupTarget === 'dataAction' ? 'Data Action' : 'Offen (Review)';
@@ -8659,8 +9364,47 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         }
       }
 
-      // YAML Validation + flowIR v1.1 Findings Drawer
-      const yamlVal = variant.yamlValidation || viewObj.genesysYamlValidation || null;
+      // YAML Validation + flowIR v1.2 Findings Drawer
+      const mainYamlVal = variant.yamlValidation || viewObj.genesysYamlValidation || null;
+      const inqYamlVal = !isMasterCtx ? (variant.inQueueYamlValidation || null) : null;
+      const yamlVal = (mainYamlVal || inqYamlVal) ? (function () {
+        const mergedErrors = ((mainYamlVal && mainYamlVal.errors) || []).concat((inqYamlVal && inqYamlVal.errors) || []);
+        const mergedWarnings = ((mainYamlVal && mainYamlVal.warnings) || []).concat((inqYamlVal && inqYamlVal.warnings) || []);
+        const mainOk = !mainYamlVal || (Boolean(mainYamlVal.isValid) && (mainYamlVal.errorCount || 0) === 0);
+        const inqOk = !inqYamlVal || (Boolean(inqYamlVal.isValid) && (inqYamlVal.errorCount || 0) === 0);
+        const isValidAll = mainOk && inqOk;
+        const requiresCli = isValidAll && Boolean(
+          (mainYamlVal && (mainYamlVal.requiresArchyCliVerification || mainYamlVal.verificationStatus === 'pending_archy_cli_verify')) ||
+          (inqYamlVal && (inqYamlVal.requiresArchyCliVerification || inqYamlVal.verificationStatus === 'pending_archy_cli_verify'))
+        );
+        const orgDepSet = new Set(
+          ((mainYamlVal && mainYamlVal.orgDependencies) || []).concat((inqYamlVal && inqYamlVal.orgDependencies) || [])
+        );
+        const vStatus = !isValidAll
+          ? 'offline_validation_failed'
+          : requiresCli
+          ? 'pending_archy_cli_verify'
+          : (mainYamlVal && mainYamlVal.verificationStatus) || 'offline_heuristic_validated';
+        return {
+          isValid: isValidAll,
+          errorCount: mergedErrors.length || ((mainYamlVal ? (mainYamlVal.errorCount || 0) : 0) + (inqYamlVal ? (inqYamlVal.errorCount || 0) : 0)),
+          warningCount: mergedWarnings.length || ((mainYamlVal ? (mainYamlVal.warningCount || 0) : 0) + (inqYamlVal ? (inqYamlVal.warningCount || 0) : 0)),
+          validScriptCount: mainYamlVal ? mainYamlVal.validScriptCount : (isValidAll ? 1 : 0),
+          totalScriptCount: mainYamlVal ? mainYamlVal.totalScriptCount : 1,
+          verificationStatus: vStatus,
+          requiresArchyCliVerification: requiresCli,
+          pendingCliVerifyCount: mainYamlVal && typeof mainYamlVal.pendingCliVerifyCount === 'number'
+            ? mainYamlVal.pendingCliVerifyCount
+            : (requiresCli ? 1 : 0),
+          cliVerifyCommandHint:
+            (mainYamlVal && mainYamlVal.cliVerifyCommandHint) ||
+            (inqYamlVal && inqYamlVal.cliVerifyCommandHint) ||
+            ('archy validate --file ' + (variant.archyFilename || 'flow.yaml')),
+          orgDependencies: Array.from(orgDepSet).sort(),
+          errors: mergedErrors,
+          warnings: mergedWarnings,
+        };
+      })() : null;
       const irFindings = variant.irFindings || [];
       const openReviewFindings = irFindings.filter(function (f) {
         return f.warningClass === 'actionable_migration' || f.warningClass === 'semantic_review';
@@ -8682,9 +9426,21 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
               } else {
                 parts.push('YAML valide');
               }
+              if (yamlVal.requiresArchyCliVerification || yamlVal.verificationStatus === 'pending_archy_cli_verify') {
+                parts.push(
+                  isMasterCtx && yamlVal.pendingCliVerifyCount > 0
+                    ? ('CLI-Verify ausstehend (' + yamlVal.pendingCliVerifyCount + ')')
+                    : 'CLI-Verify ausstehend'
+                );
+              }
             } else {
               parts.push((yamlVal.errorCount || 0) + ' YAML-Fehler');
             }
+          }
+          if (!isMasterCtx && variant.isManuallyEditedYaml) {
+            parts.push('Manuell bearbeitet');
+          } else if (isMasterCtx && variant.manuallyEditedCount > 0) {
+            parts.push(variant.manuallyEditedCount + ' manuell bearbeitet');
           }
           if (openReviewFindings.length > 0) {
             parts.push(openReviewFindings.length + ' Review');
@@ -8706,8 +9462,91 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           const valErrors = (yamlVal && yamlVal.errors) || [];
           const valWarns = (yamlVal && yamlVal.warnings) || [];
           let html = buildGenesysModeBannerHtml();
+          if (yamlVal) {
+            const vStatusLabel =
+              yamlVal.verificationStatus === 'offline_validation_failed'
+                ? 'Offline-Prüfung fehlgeschlagen (offline_validation_failed)'
+                : yamlVal.verificationStatus === 'archy_cli_verified'
+                ? 'Extern per Archy-CLI verifiziert (archy_cli_verified)'
+                : yamlVal.verificationStatus === 'pending_archy_cli_verify'
+                ? 'Offline heuristisch valide · Archy-CLI-Verifikation ausstehend (pending_archy_cli_verify)'
+                : 'Offline heuristisch valide (offline_heuristic_validated)';
+            const vBorderColor =
+              yamlVal.verificationStatus === 'offline_validation_failed'
+                ? 'rgba(244,63,94,0.45)'
+                : yamlVal.verificationStatus === 'archy_cli_verified'
+                ? 'rgba(16,185,129,0.45)'
+                : 'rgba(245,158,11,0.45)';
+            const vBgColor =
+              yamlVal.verificationStatus === 'offline_validation_failed'
+                ? 'rgba(244,63,94,0.10)'
+                : yamlVal.verificationStatus === 'archy_cli_verified'
+                ? 'rgba(16,185,129,0.10)'
+                : 'rgba(245,158,11,0.10)';
+            const vTitleColor =
+              yamlVal.verificationStatus === 'offline_validation_failed'
+                ? 'var(--err-text)'
+                : yamlVal.verificationStatus === 'archy_cli_verified'
+                ? 'var(--ok-text)'
+                : 'var(--warn-text)';
+            const orgDepsHtml =
+              Array.isArray(yamlVal.orgDependencies) && yamlVal.orgDependencies.length > 0
+                ? '<div style="margin-top:3px;font-size:10.5px;color:var(--text-muted);">Org-Abhängigkeiten: ' + escapeHtml(yamlVal.orgDependencies.join(', ')) + '</div>'
+                : '';
+            const cliCmdHtml = yamlVal.cliVerifyCommandHint
+              ? '<div style="margin-top:4px;font-family:ui-monospace,monospace;font-size:10.5px;padding:3px 6px;border-radius:4px;background:rgba(15,23,42,0.45);border:1px solid var(--border);color:var(--text-main);">' + escapeHtml(yamlVal.cliVerifyCommandHint) + '</div>'
+              : '';
+            html += '<div style="font-size:11px;padding:6px 8px;margin-bottom:6px;border-radius:6px;border:1px solid ' + vBorderColor + ';background:' + vBgColor + ';color:var(--text-main);">'
+              + '<div style="font-weight:700;color:' + vTitleColor + ';">Archy-CLI Verify-Gate (Offline-Kalibrierung · GEN-15): ' + escapeHtml(vStatusLabel) + '</div>'
+              + '<div style="margin-top:2px;font-size:10.5px;color:var(--text-muted);">Hinweis: In dieser Offline-HTML ist keine echte Archy-CLI und keine Genesys-Zielorg angebunden. Die 6 Kalibrierungs-Referenzfälle prüfen nur lokale Schema-Regeln; finale Org-Prüfung erfolgt extern per Archy-CLI (siehe admin-prerequisites.json im ZIP).</div>'
+              + cliCmdHtml
+              + orgDepsHtml
+              + '</div>';
+          }
+          if (!isMasterCtx && variant.isManuallyEditedYaml) {
+            html += '<div style="font-size:11px;padding:5px 8px;margin-bottom:6px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:var(--warn-text);font-weight:600;">Manuell bearbeitet (Projekt-Override-Store): Dieses Archy YAML wurde im Studio manuell angepasst und wird im Einzel- und ZIP-Export verwendet.</div>';
+          } else if (isMasterCtx && variant.manuallyEditedCount > 0) {
+            html += '<div style="font-size:11px;padding:5px 8px;margin-bottom:6px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:var(--warn-text);font-weight:600;">Manuell bearbeitete Archy YAMLs (Projekt-Override-Store): ' + variant.manuallyEditedCount + (variant.manuallyEditedCount === 1 ? ' Skript' : ' Skripte') + ' — enthalten in HTML-Vorschau und ZIP-Export.</div>';
+          }
+          if (!isMasterCtx && inqYamlVal) {
+            const inqErrsCount = inqYamlVal.errorCount || ((inqYamlVal.errors && inqYamlVal.errors.length) || 0);
+            const inqIsOk = Boolean(inqYamlVal.isValid) && inqErrsCount === 0;
+            const inqLabel = variant.inQueueArchyFilename || ((variant.archyFilename || 'flow').replace(/\.yaml$/i, '') + '_InQueue.yaml');
+            html += '<div style="font-size:11px;padding:3px 0 6px;border-bottom:1px solid var(--border);color:' + (inqIsOk ? 'var(--ok-text)' : 'var(--err-text)') + ';font-weight:600;">In-Queue Begleit-Flow (' + escapeHtml(inqLabel) + '): ' + (inqIsOk ? 'Valide' : (inqErrsCount + ' Fehler')) + '</div>';
+          } else if (isMasterCtx) {
+            let masterInqTotal = 0;
+            let masterInqValid = 0;
+            let masterInqErrs = 0;
+            const pSum = getActiveGenesysProfileSummary();
+            if (pSum && Array.isArray(pSum.scripts) && pSum.scripts.length > 0) {
+              pSum.scripts.forEach(function (ps) {
+                if (ps && ps.inQueueArchyFilename) {
+                  masterInqTotal += 1;
+                  const errCnt = ps.inQueueYamlErrorCount || 0;
+                  if (ps.inQueueYamlValid === false || errCnt > 0) masterInqErrs += Math.max(1, errCnt);
+                  else masterInqValid += 1;
+                }
+              });
+            } else {
+              for (let vi = 0; vi < PAYLOAD.views.length; vi += 1) {
+                const sv = PAYLOAD.views[vi];
+                if (!sv || !sv.scriptNumber) continue;
+                const sRaw = resolveRawGenesysVariantForProfile(sv, activeGenesysProfile);
+                if (sRaw && (sRaw.inQueueArchyFilename || sRaw.inQueueArchyYamlKey || sRaw.inQueueArchyYaml || sRaw.inQueueYamlValidation)) {
+                  masterInqTotal += 1;
+                  const iv = sRaw.inQueueYamlValidation;
+                  const errCnt = iv ? (iv.errorCount || ((iv.errors && iv.errors.length) || 0)) : 0;
+                  if (iv && (!iv.isValid || errCnt > 0)) masterInqErrs += Math.max(1, errCnt);
+                  else masterInqValid += 1;
+                }
+              }
+            }
+            if (masterInqTotal > 0) {
+              html += '<div style="font-size:11px;padding:3px 0 6px;border-bottom:1px solid var(--border);color:' + (masterInqErrs === 0 ? 'var(--ok-text)' : 'var(--err-text)') + ';font-weight:600;">In-Queue Begleit-Flows: ' + masterInqValid + '/' + masterInqTotal + ' ' + (masterInqErrs === 0 ? 'valide' : ('(' + masterInqErrs + ' Fehler)')) + '</div>';
+            }
+          }
           if (valErrors.length === 0 && valWarns.length === 0) {
-            html += '<div style="font-size:11.5px;padding:4px 0 6px;color:var(--ok-text);font-weight:600;">Archy-YAML Vollprüfung bestanden: Schema-Keys, Einrückung, RefIds &amp; Variablen sind valide.</div>';
+            html += '<div style="font-size:11.5px;padding:4px 0 6px;color:var(--ok-text);font-weight:600;">Archy-YAML Vollprüfung bestanden: Schema-Keys, Einrückung, RefIds &amp; Variablen' + (inqYamlVal ? ' (inkl. In-Queue Begleit-Flow)' : '') + ' sind valide.</div>';
           } else {
             html += valErrors.map(function (e) {
               const prefix = (e.fileName ? escapeHtml(e.fileName) + ' · ' : '') + 'Zeile ' + (e.lineNumber || 1) + ' [' + escapeHtml(e.code || 'ERROR') + ']';
@@ -8722,7 +9561,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           }
 
           if (openReviewFindings.length > 0) {
-            html += '<div style="margin-top:8px;font-size:11px;font-weight:700;color:var(--warn-text);text-transform:uppercase;letter-spacing:0.04em;">Open Review Signals (flowIR v1.1 · ' + openReviewFindings.length + ')</div>';
+            html += '<div style="margin-top:8px;font-size:11px;font-weight:700;color:var(--warn-text);text-transform:uppercase;letter-spacing:0.04em;">Open Review Signals (flowIR v1.2 · ' + openReviewFindings.length + ')</div>';
             html += renderGenesysFindingGroupsHtml(openReviewFindings, isMasterCtx);
           } else if (irFindings.length > 0) {
             html += '<div style="margin-top:6px;font-size:11px;color:var(--ok-text);font-weight:600;">Keine offenen Review-Signale (Actionable / Semantic Review = 0).</div>';
@@ -8778,16 +9617,30 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         }).join('');
       }
 
-      // Dual-Mode Preview (Genesys Archy YAML <-> Avaya Mapping flowIR v1.1) & Downloads
+      // Dual-Mode Preview (Genesys Archy YAML <-> Optional In-Queue Flow <-> Avaya Mapping flowIR v1.2) & Downloads
       const yamlText = variant.archyYaml || viewObj.genesysArchyYaml || '';
       const yamlFile = variant.archyFilename || viewObj.genesysArchyFilename || 'flow.yaml';
+      const inqYamlText = variant.inQueueArchyYaml || '';
+      const inqYamlFile = variant.inQueueArchyFilename || '';
       const hasYaml = Boolean(yamlText);
+      const hasInQueue = Boolean(inqYamlText);
       const hasFlowIr = Boolean(variant.flowIrJson || variant.flowIR);
       const hasAvayaReport = Boolean(variant.avayaReport && (variant.avayaReport.renderedCode || hasFlowIr));
       const profileSum = getActiveGenesysProfileSummary();
       const hasZip = Boolean(profileSum && Array.isArray(profileSum.scripts) && profileSum.scripts.length > 0);
 
+      if (btnGenesysFeasibility) {
+        const rep = variant.feasibilityReport;
+        const detCount = rep && rep.counts ? rep.counts.totalDetected : 0;
+        btnGenesysFeasibility.textContent = detCount > 0
+          ? ('Wie in Genesys möglich? (' + detCount + ')')
+          : 'Wie in Genesys möglich?';
+      }
+
       if (!hasAvayaReport && activeGenesysPreviewTab === 'avaya') {
+        activeGenesysPreviewTab = 'genesys';
+      }
+      if (!hasInQueue && activeGenesysPreviewTab === 'inqueue') {
         activeGenesysPreviewTab = 'genesys';
       }
       if (btnGenesysYamlToggle) btnGenesysYamlToggle.style.display = (hasYaml || hasAvayaReport) ? 'inline-flex' : 'none';
@@ -8805,22 +9658,49 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         }
       }
 
+      if (btnGenesysPmodeInqueue) {
+        btnGenesysPmodeInqueue.style.display = hasInQueue ? 'inline-flex' : 'none';
+        if (hasInQueue && variant.inQueueYamlValidation) {
+          const inqErrs = variant.inQueueYamlValidation.errorCount || 0;
+          const inqValid = Boolean(variant.inQueueYamlValidation.isValid) && inqErrs === 0;
+          btnGenesysPmodeInqueue.textContent = inqValid
+            ? 'In-Queue Begleit-Flow (OK)'
+            : ('In-Queue Begleit-Flow (' + inqErrs + ' Fehler)');
+        } else if (hasInQueue) {
+          btnGenesysPmodeInqueue.textContent = 'In-Queue Begleit-Flow';
+        }
+      }
+      if (btnGenesysInqueueDownload) {
+        btnGenesysInqueueDownload.style.display = (hasInQueue && activeGenesysPreviewTab === 'inqueue') ? 'inline-flex' : 'none';
+        if (inqYamlFile) btnGenesysInqueueDownload.textContent = inqYamlFile;
+      }
+
       if (genesysPreviewModeGroup) {
-        genesysPreviewModeGroup.style.display = hasAvayaReport ? 'inline-flex' : 'none';
+        genesysPreviewModeGroup.style.display = (hasAvayaReport || hasInQueue) ? 'inline-flex' : 'none';
         genesysPreviewModeGroup.querySelectorAll('.seg-btn').forEach(function (b) {
           const pm = b.getAttribute('data-pmode');
-          b.classList.remove('active', 'genesys-active');
+          b.classList.remove('active', 'genesys-active', 'cyan-active');
           if (pm === activeGenesysPreviewTab) {
-            b.classList.add(pm === 'genesys' ? 'genesys-active' : 'active');
+            b.classList.add(pm === 'genesys' ? 'genesys-active' : pm === 'inqueue' ? 'cyan-active' : 'active');
           }
         });
       }
 
       const activeReport = activeGenesysPreviewTab === 'avaya' ? variant.avayaReport : variant.genesysReport;
       if (genesysYamlFilename) {
+        const ftBase = variant.targetFlowType ? (GENESYS_FLOW_TYPE_NAMES[variant.targetFlowType] || variant.targetFlowType) : '';
+        const ftBadge = ftBase ? (' · ' + ftBase + (variant.flowTypeOverridden ? ' (Override)' : '')) : '';
+        const manualBadge = (!isMasterCtx && variant.isManuallyEditedYaml) ? ' · Manuell bearbeitet' : '';
+        const inqValBadge = variant.inQueueYamlValidation
+          ? (variant.inQueueYamlValidation.isValid && (variant.inQueueYamlValidation.errorCount || 0) === 0
+              ? ' · YAML valide'
+              : (' · ' + (variant.inQueueYamlValidation.errorCount || 0) + ' YAML-Fehler'))
+          : '';
         genesysYamlFilename.textContent = activeGenesysPreviewTab === 'avaya'
           ? (variant.flowIRFilename || yamlFile.replace(/\\.yaml$/i, '.flowir.txt'))
-          : yamlFile;
+          : activeGenesysPreviewTab === 'inqueue'
+          ? ((inqYamlFile || 'InQueue.yaml') + ' · In-Queue Call Flow' + inqValBadge)
+          : (yamlFile + ftBadge + manualBadge);
       }
       if (genesysModeBanner) {
         genesysModeBanner.innerHTML = buildGenesysModeBannerHtml();
@@ -8847,6 +9727,8 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
           previewCode = (variant.avayaReport && variant.avayaReport.renderedCode)
             || renderFlowIrAsAvayaYaml(variant.flowIrJson || variant.flowIR, activeGenesysProfile)
             || '';
+        } else if (activeGenesysPreviewTab === 'inqueue') {
+          previewCode = inqYamlText;
         }
         genesysYamlCode.textContent = previewCode;
       }
@@ -9831,9 +10713,42 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       const nodeObj = nodeMap.get(activeNodeId);
       const dirText = directionFilter === 'upstream' ? 'Nur Woher' : directionFilter === 'downstream' ? 'Nur Wohin' : 'Ganzer Pfad';
       const hopText = hopDepth === 'all' ? 'Alle Ebenen' : (hopDepth === '1' ? '1 Schritt' : '2 Ebenen');
+      let genesysMetaHtml = '';
+      let genesysDrillTarget = null;
+      if (activePlatformMode === 'genesys') {
+        const curView = viewsByKey.get(activeViewKey);
+        const curVar = getActiveGenesysVariant(curView);
+        const gMeta = curVar && curVar.nodeMetaById ? curVar.nodeMetaById[activeNodeId] : null;
+        if (gMeta) {
+          const stColor = gMeta.ruleStatus === 'flow_split' ? 'var(--err-text)' : gMeta.ruleStatus === 'warning' ? 'var(--warn-text)' : 'var(--ok-text)';
+          const stText = gMeta.ruleStatus === 'flow_split' ? 'In-Queue / Flow-Split' : gMeta.ruleStatus === 'warning' ? 'Prüfen' : 'Regelkonform';
+          const ftText = GENESYS_FLOW_TYPE_NAMES[gMeta.flowType] || gMeta.flowType || '';
+          const paramsHtml = (gMeta.parameters && gMeta.parameters.length)
+            ? '<div class="genesys-node-meta-params">' + gMeta.parameters.map(function (p) {
+                return '<div class="genesys-node-meta-param"><span style="color:var(--text-muted);">' + esc(p.key) + '</span><span style="font-family:ui-monospace,monospace;text-align:right;word-break:break-all;">' + esc(p.value) + '</span></div>';
+              }).join('') + '</div>'
+            : '';
+          genesysMetaHtml =
+            '<div class="genesys-node-meta">'
+            + '<div class="genesys-node-meta-head"><strong style="color:#fb923c;">Genesys: ' + esc(gMeta.actionLabel || gMeta.kind || '') + '</strong><span style="font-family:ui-monospace,monospace;font-size:10px;font-weight:700;color:' + stColor + ';">' + stText + '</span></div>'
+            + '<div style="margin-top:2px;font-family:ui-monospace,monospace;font-size:10.5px;color:var(--text-muted);">' + esc(ftText) + (gMeta.lineNumber ? (' · Avaya Z. ' + gMeta.lineNumber) : '') + '</div>'
+            + (gMeta.avayaCommand ? '<div class="genesys-node-meta-cmd">' + esc(gMeta.avayaCommand) + '</div>' : '')
+            + paramsHtml
+            + (gMeta.ruleNote ? '<div style="margin-top:5px;color:var(--text-main);">' + esc(gMeta.ruleNote) + '</div>' : '')
+            + ((gMeta.findingCodes && gMeta.findingCodes.length) ? '<div style="margin-top:4px;font-family:ui-monospace,monospace;font-size:10px;color:var(--warn-text);">Findings: ' + esc(gMeta.findingCodes.join(' · ')) + '</div>' : '')
+            + '</div>';
+          if (gMeta.scriptNumber && PAYLOAD.viewKeyByScriptNumber && PAYLOAD.viewKeyByScriptNumber[gMeta.scriptNumber]) {
+            genesysDrillTarget = {
+              scriptRef: gMeta.scriptNumber,
+              viewKey: PAYLOAD.viewKeyByScriptNumber[gMeta.scriptNumber],
+            };
+          }
+        }
+      }
       document.getElementById('selected-info').innerHTML =
         'Fokus: <strong style="color:var(--amber-text)">' + esc(nodeObj.label) + '</strong><br/>' +
-        '<span style="font-size:11px;color:var(--text-muted);">' + dirText + ' · ' + hopText + ' · ' + visibleSvgNodes.length + ' Knoten sichtbar</span>';
+        '<span style="font-size:11px;color:var(--text-muted);">' + dirText + ' · ' + hopText + ' · ' + visibleSvgNodes.length + ' Knoten sichtbar</span>' +
+        genesysMetaHtml;
 
       drillSlot.innerHTML = '';
       const actionsRow = document.createElement('div');
@@ -9846,7 +10761,7 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       infoBtn.onclick = () => openNodeInfoModal(activeNodeId);
       actionsRow.appendChild(infoBtn);
 
-      const drillTarget = PAYLOAD.drillTargetsByNodeId && PAYLOAD.drillTargetsByNodeId[activeNodeId];
+      const drillTarget = genesysDrillTarget || (PAYLOAD.drillTargetsByNodeId && PAYLOAD.drillTargetsByNodeId[activeNodeId]);
       if (drillTarget && viewsByKey.has(drillTarget.viewKey) && drillTarget.viewKey !== activeViewKey) {
         const drillBtn = document.createElement('button');
         drillBtn.type = 'button';
@@ -10950,6 +11865,44 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
 
     function resolveNodeInfoSnapshot(nodeId) {
       const activeView = viewsByKey.get(activeViewKey);
+      if (activePlatformMode === 'genesys' && activeView) {
+        const gVar = getActiveGenesysVariant(activeView);
+        const gMeta = gVar && gVar.nodeMetaById ? gVar.nodeMetaById[nodeId] : null;
+        if (gMeta) {
+          const nObjG = nodeMap.get(nodeId);
+          const incomingG = GRAPH.edges.filter(e => e.to === nodeId).map(e => {
+            const src = nodeMap.get(e.from);
+            return { fromScriptNumber: e.from, fromLabel: src ? src.label : e.from, edgeLabel: e.label || '' };
+          });
+          const outgoingG = GRAPH.edges.filter(e => e.from === nodeId).map((e, i) => {
+            const dst = nodeMap.get(e.to);
+            return { id: 'e-' + i, toTargetNumber: dst ? dst.label : e.to, label: e.label || '', kind: 'rule-target' };
+          });
+          const ftLabel = GENESYS_FLOW_TYPE_NAMES[gMeta.flowType] || gMeta.flowType || 'Inbound Call Flow';
+          const dtViewKey = gMeta.scriptNumber && PAYLOAD.viewKeyByScriptNumber ? PAYLOAD.viewKeyByScriptNumber[gMeta.scriptNumber] : '';
+          return {
+            nodeId,
+            mode: 'raw-mermaid',
+            scriptNumber: gMeta.scriptNumber || (activeView.scriptNumber || nodeId),
+            title: (nObjG ? nObjG.label : gMeta.actionLabel) || nodeId,
+            subtitle: 'Genesys Architect · ' + gMeta.actionLabel + ' · ' + ftLabel + (gMeta.lineNumber ? (' · Avaya Z. ' + gMeta.lineNumber) : ''),
+            blockType: 'script',
+            canJumpToDetailScript: Boolean(dtViewKey && viewsByKey.has(dtViewKey) && dtViewKey !== activeViewKey),
+            detailTargetScriptNumber: gMeta.scriptNumber || undefined,
+            incomingConnections: incomingG,
+            outgoingConnections: outgoingG,
+            moduleRulesPreview: gMeta.avayaCommand
+              ? [{ stepName: 'Avaya-Quelle' + (gMeta.lineNumber ? (' (Z. ' + gMeta.lineNumber + ')') : ''), kind: gMeta.actionLabel, condition: gMeta.avayaCommand, targetLabel: gMeta.ruleNote || ftLabel }]
+              : [],
+            specialParameters: (gMeta.parameters || []).map(function (p) {
+              return { key: p.key, label: p.key, value: p.value, status: 'info' };
+            }),
+            relatedFindings: gMeta.ruleNote
+              ? [{ severity: gMeta.ruleStatus === 'flow_split' ? 'error' : gMeta.ruleStatus === 'warning' ? 'warning' : 'info', title: gMeta.actionLabel, detail: gMeta.ruleNote }]
+              : [],
+          };
+        }
+      }
       if (activeView && activeView.nodeDetails && activeView.nodeDetails[nodeId]) {
         return activeView.nodeDetails[nodeId];
       }
@@ -12090,7 +13043,11 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
               '<tr>'
                 + '<td><strong>' + esc(gs.scriptNumber) + '</strong> ' + esc(gs.scriptName || '') + '</td>'
                 + '<td><span class="inv-status-pill ' + invStatusBadgeClass(gs.readiness) + '">' + esc(formatGenesysEffortLevel(gs.readiness)) + '</span></td>'
-                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(gs.archyFilename || '') + '</td>'
+                + '<td style="font-family:ui-monospace,monospace;font-size:10.5px;">' + esc(gs.archyFilename || '')
+                  + (gs.inQueueArchyFilename
+                    ? ('<div style="font-size:9.5px;color:' + (gs.inQueueYamlValid === false ? 'var(--err-text)' : '#67e8f9') + ';">+ ' + esc(gs.inQueueArchyFilename) + ' (' + (gs.inQueueYamlValid === false ? ((gs.inQueueYamlErrorCount || 0) + ' Fehler') : 'Valide') + ')</div>')
+                    : '')
+                  + '</td>'
                 + '<td style="white-space:nowrap;font-size:10.5px;">' + (gs.yamlValid ? 'YAML OK' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler')) + ' · ' + (gs.warningCount || 0) + ' Warn. · ' + (gs.irFindingCount || 0) + ' IR</td>'
                 + '<td style="text-align:right;font-family:ui-monospace,monospace;white-space:nowrap;">' + (gs.actionCount || 0) + ' / ' + (gs.externalApiCount || 0) + '</td>'
                 + '<td style="font-size:10.5px;color:var(--text-muted);word-break:break-word;">' + esc((gs.readinessReasons || []).join(' · ') || 'Keine Blocker') + '</td>'
@@ -12389,6 +13346,46 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         genesysWarningsDrawer.classList.toggle('open');
       });
     }
+    if (btnGenesysFeasibility) {
+      btnGenesysFeasibility.addEventListener('click', function () {
+        openGenesysFeasibilityModal();
+      });
+    }
+    if (btnCloseGenesysFeasibility) {
+      btnCloseGenesysFeasibility.addEventListener('click', closeGenesysFeasibilityModal);
+    }
+    if (genesysFeasibilityOverlay) {
+      genesysFeasibilityOverlay.addEventListener('click', function (e) {
+        if (e.target === genesysFeasibilityOverlay) closeGenesysFeasibilityModal();
+      });
+    }
+    if (gfTabList) {
+      gfTabList.querySelectorAll('.gf-tab-btn').forEach(function (tb) {
+        tb.addEventListener('click', function () {
+          gfActiveTab = tb.getAttribute('data-gftab') || 'current';
+          renderGenesysFeasibilityModal();
+        });
+      });
+    }
+    if (btnGfCopyChecklist) {
+      btnGfCopyChecklist.addEventListener('click', function () {
+        const report = getActiveGenesysFeasibilityReport();
+        const rows = report.adminChecklist || [];
+        if (!rows.length) return;
+        const md = [
+          '# Genesys Cloud Admin-Checkliste',
+          '',
+          '| Objekttyp | Objektname | Genutzt von | Maßnahme |',
+          '| --- | --- | --- | --- |',
+        ].concat(rows.map(function (r) {
+          return '| ' + (r.objectType || '') + ' | \`' + (r.name || '') + '\` | ' + (r.usedByScripts || []).join(', ') + ' | ' + (r.actionNote || '') + ' |';
+        })).join('\\n');
+        copyTextOfflineSafe(md, function () {
+          btnGfCopyChecklist.textContent = 'Markdown kopiert';
+          setTimeout(function () { btnGfCopyChecklist.textContent = 'Als Markdown kopieren'; }, 1800);
+        });
+      });
+    }
     if (btnGenesysYamlToggle && genesysYamlDrawer) {
       btnGenesysYamlToggle.addEventListener('click', function () {
         genesysYamlDrawer.classList.toggle('open');
@@ -12397,9 +13394,28 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
     if (genesysPreviewModeGroup) {
       genesysPreviewModeGroup.querySelectorAll('.seg-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          activeGenesysPreviewTab = btn.getAttribute('data-pmode') === 'avaya' ? 'avaya' : 'genesys';
+          const pm = btn.getAttribute('data-pmode');
+          activeGenesysPreviewTab = pm === 'avaya' ? 'avaya' : pm === 'inqueue' ? 'inqueue' : 'genesys';
           renderGenesysSubbar();
         });
+      });
+    }
+    if (btnGenesysInqueueDownload) {
+      btnGenesysInqueueDownload.addEventListener('click', function () {
+        const v = viewsByKey.get(activeViewKey);
+        const variant = getActiveGenesysVariant(v);
+        const inqYaml = (variant && variant.inQueueArchyYaml) || '';
+        const inqName = (variant && variant.inQueueArchyFilename) || 'inqueue-flow.yaml';
+        if (!inqYaml) return;
+        const blob = new Blob([inqYaml], { type: 'application/x-yaml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = inqName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
       });
     }
     if (btnGenesysYamlDownload) {
@@ -12426,10 +13442,17 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
         const variant = getActiveGenesysVariant(v);
         if (!variant || (!variant.flowIrJson && !variant.flowIR)) return;
         const fname = variant.flowIRFilename || 'flowIR.json';
-        const jsonText = variant.flowIrJson
+        const rawJsonText = variant.flowIrJson
           ? hydrateFlowIrJsonForProfile(variant.flowIrJson, activeGenesysProfile, true)
           : hydrateFlowIrJsonForProfile(variant.flowIR, activeGenesysProfile, true);
-        const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+        let wrappedJsonText = rawJsonText;
+        try {
+          const parsedIr = JSON.parse(rawJsonText);
+          if (parsedIr && typeof parsedIr === 'object' && !parsedIr.flowIR) {
+            wrappedJsonText = JSON.stringify({ flowIR: parsedIr }, null, 2);
+          }
+        } catch {}
+        const blob = new Blob([wrappedJsonText], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -12444,17 +13467,65 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       btnGenesysZipDownload.addEventListener('click', function () {
         const prof = getActiveGenesysProfileSummary();
         if (!prof || !Array.isArray(prof.scripts)) return;
+        let fallbackAdminPrerequisites = prof.adminPrerequisites || null;
+        if (!fallbackAdminPrerequisites) {
+          const masterView = viewsByKey.get('master') || viewsByKey.get('master:detailed') || null;
+          const masterVar = masterView ? resolveRawGenesysVariantForProfile(masterView, activeGenesysProfile) : null;
+          if (masterVar && masterVar.feasibilityReport) {
+            const rep = masterVar.feasibilityReport;
+            fallbackAdminPrerequisites = {
+              schemaVersion: '1.0',
+              generatedAt: prof.generatedAt || '',
+              mode: prof.compatibilityStubMode ? 'placeholder' : prof.resolvedTargetEnabled ? 'strict-resolved-holiday' : 'strict-review',
+              overallReadiness: prof.overallReadiness || 'LOW',
+              counts: Object.assign({}, rep.counts || {}, {
+                totalScripts: (prof.summary && prof.summary.totalScripts) || prof.scripts.length,
+                commonModuleCount: (prof.summary && prof.summary.commonModuleCount) || 0,
+                inQueueCompanionFlows: prof.scripts.filter(function (ps) { return Boolean(ps && ps.inQueueArchyFilename); }).length,
+                yamlValidScriptCount: (prof.summary && prof.summary.yamlValidScriptCount) || 0,
+                yamlErrorCount: (prof.summary && prof.summary.yamlErrorCount) || 0,
+              }),
+              adminChecklist: rep.adminChecklist || [],
+              detectedPatterns: rep.detectedItems || [],
+              scripts: prof.scripts.map(function (ps) {
+                return {
+                  scriptNumber: ps.scriptNumber,
+                  cleanName: ps.cleanName,
+                  fileName: ps.fileName,
+                  targetFlowType: ps.targetFlowType || 'inboundCall',
+                  flowTypeOverridden: Boolean(ps.flowTypeOverridden),
+                  isManuallyEditedYaml: Boolean(ps.isManuallyEditedYaml),
+                  archyFilename: ps.archyFilename,
+                  inQueueArchyFilename: ps.inQueueArchyFilename,
+                  yamlValid: ps.yamlValid,
+                  inQueueYamlValid: ps.inQueueYamlValid,
+                  readiness: ps.readiness,
+                };
+              }),
+            };
+          }
+        }
         const hydratedProf = Object.assign({}, prof, {
+          adminPrerequisites: fallbackAdminPrerequisites || undefined,
+          projectOverrides: prof.projectOverrides || undefined,
           scripts: prof.scripts.map(function (s) {
-            if (s.archyYaml && (s.flowIrJson || s.flowIR)) return s;
             const sv = s.viewKey ? viewsByKey.get(s.viewKey) : (s.scriptNumber && PAYLOAD.viewKeyByScriptNumber ? viewsByKey.get(PAYLOAD.viewKeyByScriptNumber[s.scriptNumber]) : null);
             const rawVar = sv ? resolveRawGenesysVariantForProfile(sv, activeGenesysProfile) : null;
-            if (!rawVar) return s;
-            const rawFlowIr = s.flowIrJson || resolveGenesysText(rawVar.flowIrKey, rawVar.flowIrJson);
+            if (!rawVar && s.archyYaml && (s.flowIrJson || s.flowIR)) return s;
+            const rawFlowIr = s.flowIrJson || (rawVar ? resolveGenesysText(rawVar.flowIrKey, rawVar.flowIrJson) : '');
+            const inqVal = rawVar && rawVar.inQueueYamlValidation ? rawVar.inQueueYamlValidation : null;
+            const inqErrs = inqVal ? (inqVal.errorCount || ((inqVal.errors && inqVal.errors.length) || 0)) : s.inQueueYamlErrorCount;
             return Object.assign({}, s, {
-              archyYaml: s.archyYaml || resolveGenesysText(rawVar.archyYamlKey, rawVar.archyYaml),
+              targetFlowType: s.targetFlowType || (rawVar && rawVar.targetFlowType) || 'inboundCall',
+              flowTypeOverridden: s.flowTypeOverridden || Boolean(rawVar && rawVar.flowTypeOverridden),
+              isManuallyEditedYaml: s.isManuallyEditedYaml || Boolean(rawVar && rawVar.isManuallyEditedYaml),
+              archyYaml: s.archyYaml || (rawVar ? resolveGenesysText(rawVar.archyYamlKey, rawVar.archyYaml) : ''),
+              inQueueArchyYaml: s.inQueueArchyYaml || (rawVar ? resolveGenesysText(rawVar.inQueueArchyYamlKey, rawVar.inQueueArchyYaml) : ''),
+              inQueueArchyFilename: s.inQueueArchyFilename || (rawVar && rawVar.inQueueArchyFilename) || undefined,
+              inQueueYamlValid: s.inQueueYamlValid !== undefined ? s.inQueueYamlValid : (inqVal ? Boolean(inqVal.isValid) : undefined),
+              inQueueYamlErrorCount: inqErrs,
               flowIrJson: rawFlowIr ? hydrateFlowIrJsonForProfile(rawFlowIr, activeGenesysProfile, false) : undefined,
-              flowIR: s.flowIR || rawVar.flowIR,
+              flowIR: s.flowIR || (rawVar && rawVar.flowIR),
             });
           }),
         });
@@ -13003,14 +14074,212 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       });
     }
 
+    // =========================================================================
+    // AVAYA STRUKTURANSICHT MODAL (OFFLINE EDITIERBARES MERMAID + LIVE-PREVIEW)
+    // =========================================================================
+    const btnOpenStructure = document.getElementById('btn-open-structure');
+    const btnOpenStructureBadge = document.getElementById('btn-open-structure-badge');
+    const structureOverlay = document.getElementById('structure-modal-overlay');
+    const btnCloseStructureModal = document.getElementById('btn-close-structure-modal');
+    const structureStatusBadge = document.getElementById('structure-status-badge');
+    const structureSubtitle = document.getElementById('structure-modal-subtitle');
+    const structureEditor = document.getElementById('structure-mermaid-editor');
+    const structureErrorEl = document.getElementById('structure-editor-error');
+    const structureSvgHost = document.getElementById('structure-svg-host');
+    const btnStructureReset = document.getElementById('btn-structure-reset');
+    const btnStructureCopy = document.getElementById('btn-structure-copy');
+    const btnStructureDlMmd = document.getElementById('btn-structure-dl-mmd');
+    const btnStructureDlSvg = document.getElementById('btn-structure-dl-svg');
+    const btnStructureZoomOut = document.getElementById('btn-structure-zoom-out');
+    const btnStructureZoomIn = document.getElementById('btn-structure-zoom-in');
+    const btnStructureZoomReset = document.getElementById('btn-structure-zoom-reset');
+    const structureZoomReadout = document.getElementById('structure-zoom-readout');
+
+    const structureStorageKey = 'callflow_html_structure_mermaid_v1_' + String(document.title || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    let structureZoom = 1;
+    let structureLastSvg = '';
+    let structureRenderTimer = null;
+
+    function getStructureViewData() {
+      return (PAYLOAD.analysis && PAYLOAD.analysis.structureView) || null;
+    }
+
+    function readLocalStructureDraft() {
+      try {
+        return window.localStorage.getItem(structureStorageKey);
+      } catch (_e) {
+        return null;
+      }
+    }
+
+    function writeLocalStructureDraft(val) {
+      try {
+        if (!val) window.localStorage.removeItem(structureStorageKey);
+        else window.localStorage.setItem(structureStorageKey, val);
+      } catch (_e) {
+        // Ignore restricted file:// storage profiles
+      }
+    }
+
+    function getActiveStructureMermaid() {
+      const sv = getStructureViewData();
+      if (!sv) return '';
+      const localDraft = readLocalStructureDraft();
+      if (localDraft && localDraft.trim()) return localDraft;
+      return sv.currentMermaid || sv.autoMermaid || '';
+    }
+
+    function updateStructureBadges(currentCode) {
+      const sv = getStructureViewData();
+      if (!sv) return;
+      const autoCode = (sv.autoMermaid || '').trim();
+      const isEdited = Boolean(currentCode && currentCode.trim() && currentCode.trim() !== autoCode);
+      if (structureStatusBadge) {
+        structureStatusBadge.textContent = isEdited ? 'Manuell bearbeitet' : 'Auto-generiert';
+        structureStatusBadge.style.borderColor = isEdited ? 'var(--amber-border)' : 'var(--ok-border)';
+        structureStatusBadge.style.background = isEdited ? 'var(--amber-bg)' : 'var(--ok-bg)';
+        structureStatusBadge.style.color = isEdited ? 'var(--amber-text)' : 'var(--ok-text)';
+      }
+      if (btnOpenStructureBadge) {
+        btnOpenStructureBadge.textContent = isEdited ? '●' : '';
+      }
+      if (btnStructureReset) {
+        btnStructureReset.disabled = !isEdited;
+        btnStructureReset.style.opacity = isEdited ? '1' : '0.45';
+      }
+    }
+
+    function renderStructurePreviewNow(codeText) {
+      if (!structureSvgHost || typeof window.__CF_RENDER_STRUCTURE_MERMAID__ !== 'function') return;
+      const surface = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      const res = window.__CF_RENDER_STRUCTURE_MERMAID__(codeText, surface);
+      if (res && res.svg) {
+        structureLastSvg = res.svg;
+        structureSvgHost.innerHTML = res.svg;
+        structureSvgHost.style.transform = 'scale(' + structureZoom + ')';
+        if (structureErrorEl) structureErrorEl.style.display = 'none';
+      } else {
+        structureLastSvg = '';
+        structureSvgHost.innerHTML = '';
+        if (structureErrorEl) {
+          structureErrorEl.textContent = (res && res.error) || 'Mermaid-Vorschau konnte nicht erzeugt werden.';
+          structureErrorEl.style.display = 'block';
+        }
+      }
+    }
+
+    function applyStructureZoom(nextZ) {
+      structureZoom = Math.min(2.5, Math.max(0.3, Math.round(nextZ * 100) / 100));
+      if (structureZoomReadout) structureZoomReadout.textContent = Math.round(structureZoom * 100) + '%';
+      if (structureSvgHost) structureSvgHost.style.transform = 'scale(' + structureZoom + ')';
+    }
+
+    function openStructureModal() {
+      const sv = getStructureViewData();
+      if (!structureOverlay || !sv) return;
+      const codeText = getActiveStructureMermaid();
+      if (structureEditor) structureEditor.value = codeText;
+      if (structureSubtitle && sv.stats) {
+        structureSubtitle.textContent =
+          'Ausrichtung: ' + (sv.direction || 'TD') +
+          ' · Einstiege: ' + (sv.stats.entryCount || 0) +
+          ' · Menüs: ' + (sv.stats.menuCount || 0) +
+          ' · Subskripte: ' + (sv.stats.subscriptCount || 0) +
+          ' · Queues: ' + (sv.stats.queueCount || 0) +
+          ' · Sonderpfade: ' + (sv.stats.specialCount || 0) +
+          ' · Externe: ' + (sv.stats.externalCount || 0);
+      }
+      updateStructureBadges(codeText);
+      structureOverlay.style.display = 'flex';
+      renderStructurePreviewNow(codeText);
+    }
+
+    function closeStructureModal() {
+      if (structureOverlay) structureOverlay.style.display = 'none';
+    }
+
+    if (btnOpenStructure && getStructureViewData()) {
+      btnOpenStructure.style.display = 'inline-flex';
+      updateStructureBadges(getActiveStructureMermaid());
+      btnOpenStructure.addEventListener('click', openStructureModal);
+    }
+    if (btnCloseStructureModal) btnCloseStructureModal.addEventListener('click', closeStructureModal);
+    if (structureOverlay) {
+      structureOverlay.addEventListener('click', e => {
+        if (e.target === structureOverlay) closeStructureModal();
+      });
+    }
+    if (structureEditor) {
+      structureEditor.addEventListener('input', () => {
+        const val = structureEditor.value;
+        const sv = getStructureViewData();
+        if (sv && val.trim() === (sv.autoMermaid || '').trim()) {
+          writeLocalStructureDraft('');
+        } else {
+          writeLocalStructureDraft(val);
+        }
+        updateStructureBadges(val);
+        if (structureRenderTimer) clearTimeout(structureRenderTimer);
+        structureRenderTimer = setTimeout(() => renderStructurePreviewNow(val), 140);
+      });
+    }
+    if (btnStructureReset) {
+      btnStructureReset.addEventListener('click', () => {
+        const sv = getStructureViewData();
+        if (!sv) return;
+        const autoCode = sv.autoMermaid || '';
+        writeLocalStructureDraft('');
+        if (structureEditor) structureEditor.value = autoCode;
+        updateStructureBadges(autoCode);
+        renderStructurePreviewNow(autoCode);
+      });
+    }
+    if (btnStructureCopy) {
+      btnStructureCopy.addEventListener('click', () => {
+        if (!structureEditor) return;
+        try {
+          navigator.clipboard.writeText(structureEditor.value);
+          btnStructureCopy.textContent = 'Kopiert ✓';
+          setTimeout(() => { btnStructureCopy.textContent = 'Mermaid kopieren'; }, 1400);
+        } catch (_e) {}
+      });
+    }
+    if (btnStructureDlMmd) {
+      btnStructureDlMmd.addEventListener('click', () => {
+        if (!structureEditor) return;
+        const blob = new Blob([structureEditor.value], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'Avaya-Strukturansicht.mmd';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      });
+    }
+    if (btnStructureDlSvg) {
+      btnStructureDlSvg.addEventListener('click', () => {
+        if (!structureLastSvg) return;
+        const blob = new Blob([structureLastSvg], { type: 'image/svg+xml;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'Avaya-Strukturansicht.svg';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      });
+    }
+    if (btnStructureZoomOut) btnStructureZoomOut.addEventListener('click', () => applyStructureZoom(structureZoom - 0.15));
+    if (btnStructureZoomIn) btnStructureZoomIn.addEventListener('click', () => applyStructureZoom(structureZoom + 0.15));
+    if (btnStructureZoomReset) btnStructureZoomReset.addEventListener('click', () => applyStructureZoom(1));
+
     // Unified Priority Keyboard & Escape Dispatcher in Callflow.html
     document.addEventListener('keydown', e => {
       const isGsearchOpen = Boolean(gsearchOverlay && gsearchOverlay.classList.contains('open'));
+      const isFeasibilityOpen = Boolean(genesysFeasibilityOverlay && genesysFeasibilityOverlay.style.display === 'flex');
       const isNodeInfoOpen = Boolean(nodeInfoOverlay && nodeInfoOverlay.style.display === 'flex');
       const isSchedulesOpen = Boolean(schedulesOverlay && schedulesOverlay.style.display === 'flex');
       const isInventoryOpen = Boolean(inventoryOverlay && inventoryOverlay.style.display === 'flex');
+      const isStructureOpen = Boolean(structureOverlay && structureOverlay.style.display === 'flex');
       const isScriptDropdownOpen = Boolean(scriptDropdownPopover && scriptDropdownPopover.style.display === 'flex');
-      const anyModalOpen = isGsearchOpen || isNodeInfoOpen || isSchedulesOpen || isInventoryOpen;
+      const anyModalOpen = isGsearchOpen || isFeasibilityOpen || isNodeInfoOpen || isSchedulesOpen || isInventoryOpen || isStructureOpen;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -13020,7 +14289,9 @@ ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
       }
       if (e.key === 'Escape') {
         if (isGsearchOpen) { e.preventDefault(); closeGlobalSearchModal(); return; }
+        if (isFeasibilityOpen) { e.preventDefault(); closeGenesysFeasibilityModal(); return; }
         if (isNodeInfoOpen) { e.preventDefault(); closeNodeInfoModal(); return; }
+        if (isStructureOpen) { e.preventDefault(); closeStructureModal(); return; }
         if (isInventoryOpen) { e.preventDefault(); closeInventoryModal(); return; }
         if (isSchedulesOpen) { e.preventDefault(); schedulesOverlay.style.display = 'none'; return; }
         if (isScriptDropdownOpen) { e.preventDefault(); scriptDropdownPopover.style.display = 'none'; return; }

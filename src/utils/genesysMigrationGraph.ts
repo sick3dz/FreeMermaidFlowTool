@@ -26,7 +26,47 @@ import {
   stripKnownScriptExtension,
 } from './scriptCallflowParser';
 import { ParsedScriptNode } from './auditCallflows';
-import { detectExternalApiIntegration } from './flixcheckSpec';
+import {
+  FLIXCHECK_OFFLINE_SPEC,
+  ModuleIntegrationRiskSummary,
+  detectExternalApiIntegration,
+  extractModuleIntegrationRiskSummary,
+  isHardcodedApiSecretAssignment,
+  redactTextWithSecretLiterals,
+} from './flixcheckSpec';
+import {
+  AudioBindingMode,
+  BackwardGotoLoopClass,
+  DEFAULT_ARCHY_LANGUAGE,
+  DEFAULT_AUDIO_BINDING_MODE,
+  DEFAULT_COUNTRY_CALLING_CODE,
+  DEFAULT_PRIORITY_MAPPING_POLICY,
+  MigrationGraphWarningCode,
+  PriorityMappingMode,
+  PriorityMappingPolicy,
+  StepProvenanceFindingCode,
+  TargetClassificationOverrideKind,
+  mapAvayaPriorityToGenesys,
+  normalizeAvayaLanguageCode,
+  normalizeCountryCallingCode,
+} from './genesysArchyRules';
+
+export type {
+  AudioBindingMode,
+  BackwardGotoLoopClass,
+  PriorityMappingMode,
+  PriorityMappingPolicy,
+  TargetClassificationOverrideKind,
+};
+export {
+  DEFAULT_ARCHY_LANGUAGE,
+  DEFAULT_AUDIO_BINDING_MODE,
+  DEFAULT_COUNTRY_CALLING_CODE,
+  DEFAULT_PRIORITY_MAPPING_POLICY,
+  mapAvayaPriorityToGenesys,
+  normalizeAvayaLanguageCode,
+  normalizeCountryCallingCode,
+};
 
 export type MigrationVariableDataType = 'string' | 'integer' | 'boolean';
 export type MigrationVariableScope = 'flow' | 'task';
@@ -42,6 +82,8 @@ export interface MigrationVariableDecl {
   isParticipantData: boolean;
   dataType: MigrationVariableDataType;
   initialValue: string | number | boolean;
+  isInput?: boolean;
+  isOutput?: boolean;
 }
 
 export interface NormalizedTransferTarget {
@@ -156,8 +198,10 @@ export interface MigrationStep {
   foundSteps?: MigrationStep[];
   notFoundSteps?: MigrationStep[];
 
-  // Loop
+  // Loop (GEN-11)
   isBackwardGoto?: boolean;
+  loopClass?: BackwardGotoLoopClass;
+  hasUnstructuredCycle?: boolean;
   maxLoopCount?: number;
   currentIndexVarName?: string;
   bodySteps?: MigrationStep[];
@@ -169,15 +213,21 @@ export interface MigrationStep {
   expressionValue?: string;
   literalValue?: string | number | boolean;
 
-  // Transfer / Queue / Priority / Delay / Language / DataTable
+  // Transfer / Queue / Priority / Delay / Language / DataTable (GEN-12)
   skills?: string[];
   isMultiSkillset?: boolean;
   originalTransferTarget?: string;
   normalizedE164?: string;
   normalizationNote?: string;
   priorityValue?: number;
+  originalPriorityValue?: number;
+  priorityMappingMode?: PriorityMappingMode;
+  priorityScope?: 'pre_queue_consumed' | 'post_queue_inqueue' | 'pre_queue_unconsumed';
   delaySeconds?: number;
   languageCode?: string;
+  rawLanguageCode?: string;
+  isUnmappedLanguage?: boolean;
+  audioBindingMode?: AudioBindingMode;
   dataTableKey?: string;
   choices?: Array<{ digit: string; target: string }>;
   warning?: string;
@@ -187,7 +237,7 @@ export interface MigrationStep {
   sectionHint?: string;
   /** v1.1-Zieltypisierung für Transfers. */
   resolvedTargetType?: 'queue' | 'user' | 'externalNumber' | 'extension' | 'flow' | 'unresolved';
-  /** Strukturiertes Provenance-Finding, das ins FlowIR v1.1 übernommen wird. */
+  /** Strukturiertes Provenance-Finding, das ins FlowIR v1.2 übernommen wird. */
   provenanceFinding?: StepProvenanceFinding;
   /** Zusätzliche strukturierte Findings (z. B. Fallthrough oder Doppel-Feiertagslogik) auf demselben Schritt. */
   additionalFindings?: StepProvenanceFinding[];
@@ -211,6 +261,8 @@ export interface MigrationStep {
     | 'unproven_external'
     | 'resolved_business_policy'
     | 'non_terminal';
+  /** Optionale In-Queue-Extraktion fuer Post-QUEUE-TO-SKILLSET Warteschritte (GEN-09). */
+  inQueueSegment?: MigrationInQueueSegment;
   /** Metadaten, wenn ein externer Feiertagslisten-Vergleich ueber den Guarded Resolved-Target-Pfad aufgeloest wurde. */
   resolvedHolidayMetadata?: {
     originalVariable: string;
@@ -219,6 +271,18 @@ export interface MigrationStep {
     targetName: string;
     replacedSubflow?: string;
   };
+}
+
+export interface MigrationInQueueSegment {
+  sourceQueueStepId: string;
+  sourceQueueTarget: string;
+  sourceLineNumber: number;
+  sourceSection: string;
+  steps: MigrationStep[];
+  hasComplexLogicReview: boolean;
+  reviewReason?: string;
+  followedSections?: string[];
+  unmappedWaitIds?: string[];
 }
 
 export type HolidayLookupTargetKind = 'dataAction' | 'dataTable';
@@ -278,7 +342,9 @@ export interface StepMigrationAnnotation {
     | 'OFFENE MIGRATIONSFRAGE'
     | 'KOMPATIBILITAETS-STUB (OPT-IN)'
     | 'RESOLVED TARGET'
-    | 'CONSOLIDATION REVIEW';
+    | 'CONSOLIDATION REVIEW'
+    | 'SICHERHEITSHINWEIS'
+    | 'INTEGRATIONSHINWEIS';
   lines: string[];
   mode: 'strict' | 'stub' | 'resolved';
 }
@@ -291,19 +357,7 @@ export interface StepExpressionReview {
 
 export interface StepProvenanceFinding {
   severity: 'INFO' | 'WARN' | 'ERROR';
-  code:
-    | 'VAR_USED_BEFORE_SET'
-    | 'SWITCH_WITHOUT_SOURCE'
-    | 'DUMMY_CONDITION'
-    | 'MISSING_CONDITION_SOURCE'
-    | 'POTENTIAL_BRANCH_FALLTHROUGH'
-    | 'DUPLICATE_HOLIDAY_LOGIC'
-    | 'DATE_COMPARISON_SEMANTIC_REVIEW'
-    | 'WAIT_UNMAPPED_ACTIVE_PATH'
-    | 'WAIT_SOURCE_ONLY_HINT'
-    | 'HOLIDAY_LOOKUP_RESOLVED'
-    | 'UNRESOLVED_TASK_REF'
-    | 'UNREACHABLE_TASK_PRUNED';
+  code: StepProvenanceFindingCode;
   message: string;
   variableName?: string;
 }
@@ -320,22 +374,7 @@ export interface MigrationTaskGraph {
 }
 
 export interface MigrationGraphWarning {
-  code:
-    | 'BACKWARD_GOTO_LOOP'
-    | 'MULTI_SKILLSET_BULLSEYE'
-    | 'BROKEN_LINK'
-    | 'HIGH_EXTERNAL_API_COUNT'
-    | 'IN_QUEUE_FLOW_REQUIRED'
-    | 'QUEUE_OBSERVATIONS_API'
-    | 'EMERGENCY_GROUP_REQUIRED'
-    | 'INTERNAL_CDN_NORMALIZED'
-    | 'UNREACHABLE_CODE_PRUNED'
-    | 'UNPROVEN_VARIABLE_SOURCE'
-    | 'POTENTIAL_BRANCH_FALLTHROUGH'
-    | 'DUPLICATE_HOLIDAY_LOGIC'
-    | 'DATE_COMPARISON_SEMANTIC_REVIEW'
-    | 'WAIT_UNMAPPED_ACTIVE_PATH'
-    | 'WAIT_SOURCE_ONLY_HINT';
+  code: MigrationGraphWarningCode;
   severity: 'warning' | 'blocker';
   message: string;
   lineNumber?: number;
@@ -356,6 +395,8 @@ export interface SourceWaitStatementRecord {
   mappedStepId?: string;
   status: 'mapped_delay' | 'unmapped_syntax';
   prunedInLocalBlock?: boolean;
+  /** True, wenn das WAIT-Statement als Post-Queue-Schritt in ein In-Queue-Segment extrahiert wurde (GEN-09). */
+  extractedToInQueue?: boolean;
 }
 
 export interface WaitSourceOnlyHintRecord {
@@ -394,6 +435,22 @@ export interface MigrationGraphDiagnostics {
   sourceWaitStatements?: SourceWaitStatementRecord[];
   waitSourceOnlyHints?: WaitSourceOnlyHintRecord[];
   activeWaitFindings?: ActiveWaitFindingRecord[];
+  inQueueSegments?: MigrationInQueueSegment[];
+  priorityMappingPolicy?: PriorityMappingPolicy;
+  defaultLanguage?: string;
+  supportedLanguages?: string[];
+  defaultCountryCallingCode?: string;
+  targetDivision?: string;
+  audioBindingMode?: AudioBindingMode;
+  targetClassificationOverrides?: Record<string, TargetClassificationOverrideKind>;
+  integrationRisks?: ModuleIntegrationRiskSummary;
+  integrationFindings?: Array<{
+    severity: 'INFO' | 'WARN' | 'ERROR';
+    code: StepProvenanceFinding['code'];
+    message: string;
+    variableName?: string;
+    lineNumber?: number;
+  }>;
 }
 
 export interface MigrationFlowGraph {
@@ -426,6 +483,30 @@ export interface BuildMigrationGraphContext {
    * enabled: false schaltet auf Strict Holiday Review um.
    */
   resolvedTargetConfig?: ResolvedTargetConfig;
+  /**
+   * GEN-12: Konfigurierbare Prioritäts-Mapping-Policy zwischen Avaya (1 = höchste) und Genesys (höher = höher).
+   */
+  priorityMappingPolicy?: PriorityMappingPolicy;
+  /**
+   * GEN-13: Konfigurierbare Standardsprache für Archy-Flows (Standard = 'de-de').
+   */
+  defaultLanguage?: string;
+  /**
+   * GEN-13: Konfigurierbare Standard-Ländervorwahl für nationale Rufnummern (Standard = '+49').
+   */
+  defaultCountryCallingCode?: string;
+  /**
+   * GEN-13: Optionale Ziel-Division in Genesys Cloud (wird bei Nichtangabe im YAML weggelassen).
+   */
+  targetDivision?: string;
+  /**
+   * GEN-13: Audio-/Prompt-Bindungsmodus ('tts_placeholder' = Default, 'user_prompt_ref' = Prompt.<Slug> Expression).
+   */
+  audioBindingMode?: AudioBindingMode;
+  /**
+   * GEN-13: Optionale explizite Ziel-Klassifikations-Overrides für Transfer-/CDN-Ziele.
+   */
+  targetClassificationOverrides?: Record<string, TargetClassificationOverrideKind>;
 }
 
 export interface BuildMigrationGraphResult {
@@ -565,24 +646,100 @@ export function stripOclCommentsPreservingLines(rawText: string): string[] {
   return result;
 }
 
+export interface NormalizeTransferTargetOptions {
+  defaultCountryCallingCode?: string;
+  targetClassificationOverrides?: Record<string, TargetClassificationOverrideKind>;
+}
+
+function lookupTargetClassificationOverride(
+  rawTrimmed: string,
+  compact: string,
+  matchKey: string,
+  overrides?: Record<string, TargetClassificationOverrideKind>
+): TargetClassificationOverrideKind | undefined {
+  if (!overrides) return undefined;
+  const slug = toCleanGraphSlug(rawTrimmed, '');
+  const candidates = [rawTrimmed, compact, matchKey, slug, `CDN_${compact}`]
+    .filter(Boolean)
+    .map((c) => c.toLowerCase());
+  for (const [k, v] of Object.entries(overrides)) {
+    const cleanKey = k.trim().toLowerCase();
+    if (candidates.includes(cleanKey)) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Normalizes Avaya transfer numbers / CDNs to Genesys Cloud target conventions:
  *  - International `00...` (>= 7 digits) -> E.164 `+<digits>` (`transferToNumber`)
  *  - Already E.164 `+<digits>` (>= 7 digits) -> E.164 `+<digits>` (`transferToNumber`)
- *  - National German `0[1-9]...` (>= 7 digits) -> E.164 `+49...` (`transferToNumber`)
+ *  - National `0[1-9]...` (>= 7 digits) -> E.164 `<defaultCountryCallingCode>...` (Default `+49`, `transferToNumber`)
  *  - Loaded script / CDN alias in workspace -> `internal-script`
  *  - Short Avaya CDN / internal extension (2–6 digits, e.g. `2510`, `4711`) -> `internal-queue` (`CDN_<digits>`)
+ *  - Explicit `targetClassificationOverrides` take precedence over heuristic classification.
  */
 export function normalizeTransferTarget(
   rawTarget: string,
   lineNumber: number,
   knownKeyLookup: Map<string, string>,
-  selfScriptKey?: string
+  selfScriptKey?: string,
+  options?: NormalizeTransferTargetOptions
 ): NormalizedTransferTarget {
   const trimmed = rawTarget.trim().replace(/^["']|["']$/g, '');
   const compact = trimmed.replace(/[\s\-()/]+/g, '');
   const matchKey = canonicalScriptMatchKey(stripKnownScriptExtension(trimmed));
   const resolvedKey = matchKey ? knownKeyLookup.get(matchKey) : undefined;
+  const countryCallingCode = normalizeCountryCallingCode(options?.defaultCountryCallingCode);
+
+  const explicitOverride = lookupTargetClassificationOverride(
+    trimmed,
+    compact,
+    matchKey,
+    options?.targetClassificationOverrides
+  );
+  if (explicitOverride === 'internal-script') {
+    const slug = toCleanGraphSlug(trimmed, 'Target_Task');
+    return {
+      kind: 'internal-script',
+      originalTarget: trimmed,
+      normalizedTarget: slug,
+      lineNumber,
+      note: `Avaya-Ziel "${trimmed}" per targetClassificationOverrides explizit als Skript/Subflow ("${slug}") klassifiziert.`,
+    };
+  }
+  if (explicitOverride === 'internal-queue') {
+    const queueSlug = /^\d{2,6}$/.test(compact)
+      ? `CDN_${compact}`
+      : toCleanGraphSlug(trimmed, 'Internal_Queue');
+    return {
+      kind: 'internal-queue',
+      originalTarget: trimmed,
+      normalizedTarget: queueSlug,
+      lineNumber,
+      note: `Avaya-Ziel "${trimmed}" per targetClassificationOverrides explizit als ACD-Queue ("${queueSlug}") klassifiziert.`,
+    };
+  }
+  if (explicitOverride === 'external-e164') {
+    let e164 = compact;
+    if (/^\+\d+$/.test(compact)) {
+      e164 = compact;
+    } else if (/^00\d+$/.test(compact)) {
+      e164 = `+${compact.slice(2)}`;
+    } else if (/^0[1-9]\d+$/.test(compact)) {
+      e164 = `${countryCallingCode}${compact.slice(1)}`;
+    } else if (/^\d+$/.test(compact)) {
+      e164 = `${countryCallingCode}${compact}`;
+    }
+    return {
+      kind: 'external-e164',
+      originalTarget: trimmed,
+      normalizedTarget: e164,
+      lineNumber,
+      note: `Avaya-Ziel "${trimmed}" per targetClassificationOverrides explizit als externe Rufnummer ("${e164}") klassifiziert.`,
+    };
+  }
 
   if (resolvedKey && resolvedKey !== selfScriptKey) {
     const slug = toCleanGraphSlug(trimmed, 'Target_Task');
@@ -618,15 +775,15 @@ export function normalizeTransferTarget(
     };
   }
 
-  // National German PSTN number (e.g. 0300000123456 -> +49300000123456)
+  // National PSTN number (e.g. 0300000123456 -> <countryCallingCode>300000123456)
   if (/^0[1-9]\d{6,16}$/.test(compact)) {
-    const e164 = `+49${compact.slice(1)}`;
+    const e164 = `${countryCallingCode}${compact.slice(1)}`;
     return {
       kind: 'external-e164',
       originalTarget: trimmed,
       normalizedTarget: e164,
       lineNumber,
-      note: `Nationale Nummer "${trimmed}" nach E.164 normalisiert ("${e164}").`,
+      note: `Nationale Nummer "${trimmed}" mit Ländervorwahl "${countryCallingCode}" nach E.164 normalisiert ("${e164}").`,
     };
   }
 
@@ -1376,6 +1533,13 @@ export function buildMigrationFlowGraph(
   const rawText = mod?.rawText || '';
   const strippedLines = rawText ? stripOclCommentsPreservingLines(rawText) : [];
   const oclVars = extractOclDeclaredVariables(strippedLines);
+  const integrationRisks = extractModuleIntegrationRiskSummary(
+    mod,
+    rawText,
+    oclVars.staticStringLiterals
+  );
+  const knownSecrets = integrationRisks.secretValues;
+  const redactGraphStr = (val: string): string => redactTextWithSecretLiterals(val, knownSecrets);
   const registry = createVariableRegistry();
 
   // Always declare flow origin metadata cleanly (unscoped name, Flow. reference)
@@ -1389,7 +1553,10 @@ export function buildMigrationFlowGraph(
     for (const m of varMatches) {
       if (!m[1]) continue;
       const lower = m[1].toLowerCase();
-      const staticVal = oclVars.staticStringLiterals.get(lower) || '';
+      const rawStaticVal = oclVars.staticStringLiterals.get(lower) || '';
+      const staticVal = isHardcodedApiSecretAssignment(m[1], rawStaticVal)
+        ? '***redacted***'
+        : redactGraphStr(rawStaticVal);
       const isInt = /count|retry|zaehler|versuch|prio/i.test(m[1]) && /^\d+$/.test(staticVal);
       registry.ensureFlowVar(
         m[1],
@@ -1499,6 +1666,20 @@ export function buildMigrationFlowGraph(
   let waitRecordCounter = 0;
   const currentSectionContext = { name: 'Main_Task' };
 
+  const activeDefaultLanguage = normalizeAvayaLanguageCode(
+    ctx.defaultLanguage || DEFAULT_ARCHY_LANGUAGE,
+    DEFAULT_ARCHY_LANGUAGE
+  ).languageCode;
+  const activeCountryCallingCode = normalizeCountryCallingCode(ctx.defaultCountryCallingCode);
+  const activeTargetDivision = (ctx.targetDivision || '').trim() || undefined;
+  const activeAudioBindingMode: AudioBindingMode =
+    ctx.audioBindingMode === 'user_prompt_ref' ? 'user_prompt_ref' : DEFAULT_AUDIO_BINDING_MODE;
+  const detectedSupportedLanguages = new Set<string>([activeDefaultLanguage]);
+  const transferTargetOptions: NormalizeTransferTargetOptions = {
+    defaultCountryCallingCode: activeCountryCallingCode,
+    targetClassificationOverrides: ctx.targetClassificationOverrides,
+  };
+
   const resolveStaticVar = (tok: string): string => {
     const clean = tok.trim().replace(/^["']|["']$/g, '');
     return oclVars.staticStringLiterals.get(clean.toLowerCase()) || clean;
@@ -1584,6 +1765,8 @@ export function buildMigrationFlowGraph(
       const isLv = isLocalVarIdentifier(vName);
 
       const rhsClean = rawRhs.replace(/^["']|["']$/g, '');
+      const isSecretAssign = isHardcodedApiSecretAssignment(vName, rhsClean);
+      const safeRhsClean = isSecretAssign ? '***redacted***' : redactGraphStr(rhsClean);
       const isSystemAni = /\b(?:CLID|CALLING[\s_]*NUMBER|CALL\.ANI)\b/i.test(rawRhs);
       const isSystemDnis = /\b(?:DNIS|DIALED[\s_]*NUMBER|CALL\.DNIS)\b/i.test(rawRhs);
       const isSystemEwt = /\b(?:EXPECTED\s+WAIT\s+TIME|EWT)\b/i.test(rawRhs);
@@ -1614,7 +1797,7 @@ export function buildMigrationFlowGraph(
           variableRef: decl.refName,
           variableDataType: dataType,
           expressionValue: exprVal,
-          literalValue: exprVal ? undefined : isIntVal ? Number(rawRhs) : rhsClean,
+          literalValue: exprVal ? undefined : isIntVal ? Number(rawRhs) : safeRhsClean,
           isTerminal: false,
         });
         emitted.push({
@@ -1639,7 +1822,7 @@ export function buildMigrationFlowGraph(
           variableRef: decl.refName,
           variableDataType: dataType,
           expressionValue: exprVal,
-          literalValue: exprVal ? undefined : isIntVal ? Number(rawRhs) : rhsClean,
+          literalValue: exprVal ? undefined : isIntVal ? Number(rawRhs) : safeRhsClean,
           isTerminal: false,
         });
       }
@@ -1649,6 +1832,7 @@ export function buildMigrationFlowGraph(
     // Standalone UUI / SIP Header
     if (/\b(?:SET\s+UUI|SEND\s+UUI|UUI[\s_]*DATA|SIP[\s_]*HEADER|ATTACHED[\s_]*DATA)\b/i.test(trimmed)) {
       const litMatch = trimmed.match(/=\s*["']([^"']+)["']/);
+      const safeUuiLit = litMatch ? redactGraphStr(litMatch[1]) : undefined;
       emitted.push({
         id: nextStepId('uui'),
         kind: 'setUuiData',
@@ -1656,8 +1840,8 @@ export function buildMigrationFlowGraph(
         avayaCommand: 'UUI / SIP HEADER',
         label: 'Set UUI Data',
         target: 'SIP_UUI',
-        expressionValue: litMatch
-          ? `Append(Call.UserToUserInformation, "${litMatch[1].replace(/"/g, '\\"')}")`
+        expressionValue: safeUuiLit
+          ? `Append(Call.UserToUserInformation, "${safeUuiLit.replace(/"/g, '\\"')}")`
           : 'Call.UserToUserInformation',
         isTerminal: false,
       });
@@ -1688,11 +1872,47 @@ export function buildMigrationFlowGraph(
         rawLine: trimmed,
         activeVars: oclVars.staticStringLiterals,
         moduleContextText: mod?.scriptName || node.scriptNumber,
+        hasHardcodedSecretInModule: integrationRisks.hasHardcodedSecret,
       });
+
+      const buildSafeFlixcheckInputs = (): MigrationDataActionInput[] => {
+        const inputs: MigrationDataActionInput[] = [
+          { name: 'callerAni', expr: 'Call.Ani' },
+          { name: 'dialedDnis', expr: 'Call.Dnis' },
+        ];
+        if (taskVars.has(activeDigitsVarRef.name.toLowerCase())) {
+          inputs.push({ name: 'mobileNumber', expr: `Task.${activeDigitsVarRef.name}` });
+        }
+        const tpl = flixMeta?.templateId || integrationRisks.flixcheckContract.templateId;
+        if (tpl && !isHardcodedApiSecretAssignment('templateId', tpl)) {
+          inputs.push({
+            name: 'templateId',
+            expr: `"${redactGraphStr(tpl).replace(/"/g, '\\"')}"`,
+          });
+        }
+        const chan =
+          flixMeta?.channel && flixMeta.channel !== 'unknown'
+            ? flixMeta.channel
+            : integrationRisks.flixcheckContract.channel &&
+              integrationRisks.flixcheckContract.channel !== 'unknown'
+            ? integrationRisks.flixcheckContract.channel
+            : undefined;
+        if (chan) {
+          inputs.push({ name: 'channel', expr: `"${chan}"` });
+        }
+        const ep = flixMeta?.endpointPath || integrationRisks.flixcheckContract.endpointPath;
+        if (ep) {
+          inputs.push({
+            name: 'endpointPath',
+            expr: `"${redactGraphStr(ep).replace(/"/g, '\\"')}"`,
+          });
+        }
+        return inputs;
+      };
 
       if (flixMeta?.isFlixcheck || FLIXCHECK_RE.test(trimmed)) {
         flixcheckApiCount += 1;
-        const target = flixMeta?.providerId || firstArg || 'FlixCheck_Action';
+        const target = redactGraphStr(flixMeta?.providerId || firstArg || 'FlixCheck_Action');
         const statusVar = registry.ensureTaskVar(taskVars, 'flixcheckStatus', 'string', '');
         const msgVar = registry.ensureTaskVar(taskVars, 'flixcheckMessage', 'string', '');
         emitted.push({
@@ -1704,13 +1924,7 @@ export function buildMigrationFlowGraph(
           target,
           targetSlug: toCleanGraphSlug(target, 'FlixCheck_Action'),
           dataActionCategory: 'FlixCheck_API',
-          dataActionInputs: [
-            { name: 'callerAni', expr: 'Call.Ani' },
-            { name: 'dialedDnis', expr: 'Call.Dnis' },
-            ...(taskVars.has(activeDigitsVarRef.name.toLowerCase())
-              ? [{ name: 'mobileNumber', expr: `Task.${activeDigitsVarRef.name}` }]
-              : []),
-          ],
+          dataActionInputs: buildSafeFlixcheckInputs(),
           dataActionOutputs: [
             {
               field: 'status',
@@ -1793,20 +2007,23 @@ export function buildMigrationFlowGraph(
       return emitted;
     }
 
-    // Standalone Priority
+    // Standalone Priority (GEN-12)
     const standalonePrioMatch =
-      trimmed.match(/\bASSIGN\s+(\d{1,5})\s+TO\s+PRIORITY\b/i) ||
-      trimmed.match(/\bSET\s+PRIORITY\s*(?:=|:=)\s*(\d{1,5})\b/i);
+      trimmed.match(/\bASSIGN\s+(\d{1,8})\s+TO\s+PRIORITY\b/i) ||
+      trimmed.match(/\bSET\s+PRIORITY\s*(?:=|:=)\s*(\d{1,8})\b/i);
     if (standalonePrioMatch) {
-      const prioVal = Number(standalonePrioMatch[1]);
+      const rawPrioVal = Number(standalonePrioMatch[1]);
+      const mapped = mapAvayaPriorityToGenesys(rawPrioVal, ctx.priorityMappingPolicy);
       emitted.push({
         id: nextStepId('prio'),
         kind: 'setPriority',
         lineNumber,
         avayaCommand: 'ASSIGN/SET PRIORITY',
-        label: `Set Priority: ${prioVal}`,
-        target: String(prioVal),
-        priorityValue: Number.isFinite(prioVal) ? prioVal : 50,
+        label: `Set Priority: ${mapped.mappedPriorityValue}`,
+        target: String(mapped.mappedPriorityValue),
+        priorityValue: mapped.mappedPriorityValue,
+        originalPriorityValue: mapped.rawPriorityValue,
+        priorityMappingMode: mapped.mode,
         isTerminal: false,
       });
       return emitted;
@@ -1823,6 +2040,13 @@ export function buildMigrationFlowGraph(
         callbackMatch[3] ||
         `${node.scriptNumber}_Callback`
       ).trim();
+      const cbReviewMsg = `Callback (${cbTarget}) in Zeile ${lineNumber}: Standard-Rückrufnummer nutzt Call.Ani; explizite Rufnummernabfrage/E.164-Validierung (ggf. Ländervorwahl ${activeCountryCallingCode}) vor Produktivbetrieb prüfen.`;
+      warnings.push({
+        code: 'CALLBACK_NUMBER_REVIEW',
+        severity: 'warning',
+        message: cbReviewMsg,
+        lineNumber,
+      });
       emitted.push({
         id: nextStepId('cb'),
         kind: 'createCallback',
@@ -1831,6 +2055,23 @@ export function buildMigrationFlowGraph(
         label: `Create Callback: ${cbTarget}`,
         target: cbTarget,
         targetSlug: toCleanGraphSlug(cbTarget, 'Callback_Queue'),
+        warning: cbReviewMsg,
+        yamlComment: `OFFENE MIGRATIONSFRAGE (CALLBACK_NUMBER_REVIEW): Callback (${cbTarget}) nutzt standardmaessig Call.Ani als Rueckrufnummer — vor Produktivbetrieb pruefen, ob eine explizite Rufnummerneingabe / E.164-Normalisierung (${activeCountryCallingCode}) erforderlich ist.`,
+        provenanceFinding: {
+          severity: 'WARN',
+          code: 'CALLBACK_NUMBER_REVIEW',
+          message: cbReviewMsg,
+        },
+        migrationAnnotations: [
+          {
+            findingCode: 'CALLBACK_NUMBER_REVIEW',
+            prefix: 'OFFENE MIGRATIONSFRAGE',
+            lines: [
+              `(CALLBACK_NUMBER_REVIEW) Callback (${cbTarget}) uses Call.Ani as default callback number — verify whether explicit caller number collection or E.164 normalization (${activeCountryCallingCode}) is required.`,
+            ],
+            mode: 'strict',
+          },
+        ],
         successSteps: [
           {
             id: nextStepId('disc'),
@@ -1874,20 +2115,31 @@ export function buildMigrationFlowGraph(
 
     // Set Language
     const langMatch = trimmed.match(
-      /\b(?:SET\s+LANGUAGE|LANGUAGE\s*=)\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_-]{2,12}))/i
+      /\b(?:SET\s+LANGUAGE|LANGUAGE\s*=)\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]{2,16}))/i
     );
     if (langMatch) {
-      const rawLang = (langMatch[1] || langMatch[2] || langMatch[3] || 'de-de').trim().toLowerCase();
-      const normalizedLang =
-        rawLang === 'de' || rawLang === 'deutsch' || rawLang === 'german'
-          ? 'de-de'
-          : rawLang === 'en' || rawLang === 'english' || rawLang === 'englisch'
-          ? 'en-us'
-          : rawLang === 'fr' || rawLang === 'french'
-          ? 'fr-fr'
-          : /^[a-z]{2}-[a-z]{2}$/.test(rawLang)
-          ? rawLang
-          : 'de-de';
+      const rawLangInput = (
+        langMatch[1] ||
+        langMatch[2] ||
+        langMatch[3] ||
+        activeDefaultLanguage
+      ).trim();
+      const langNorm = normalizeAvayaLanguageCode(rawLangInput, activeDefaultLanguage);
+      const normalizedLang = langNorm.languageCode;
+      detectedSupportedLanguages.add(normalizedLang);
+
+      const unmappedMsg = !langNorm.isMapped
+        ? `Sprachcode "${langNorm.rawLanguage}" (SET LANGUAGE in Zeile ${lineNumber}) konnte keinem unterstützten Genesys-Sprachtag zugeordnet werden -> Fallback auf defaultLanguage "${normalizedLang}".`
+        : undefined;
+      if (unmappedMsg) {
+        warnings.push({
+          code: 'UNMAPPED_LANGUAGE_CODE',
+          severity: 'warning',
+          message: unmappedMsg,
+          lineNumber,
+        });
+      }
+
       emitted.push({
         id: nextStepId('lang'),
         kind: 'setLanguage',
@@ -1896,6 +2148,29 @@ export function buildMigrationFlowGraph(
         label: `Set Language: ${normalizedLang}`,
         target: normalizedLang,
         languageCode: normalizedLang,
+        rawLanguageCode: langNorm.rawLanguage,
+        isUnmappedLanguage: !langNorm.isMapped,
+        ...(unmappedMsg
+          ? {
+              warning: unmappedMsg,
+              yamlComment: `OFFENE MIGRATIONSFRAGE (UNMAPPED_LANGUAGE_CODE): Avaya-Sprachcode "${langNorm.rawLanguage}" konnte nicht eindeutig gemappt werden — Fallback auf "${normalizedLang}"; bitte Ziel-Sprachtag in supportedLanguages pruefen.`,
+              provenanceFinding: {
+                severity: 'WARN',
+                code: 'UNMAPPED_LANGUAGE_CODE',
+                message: unmappedMsg,
+              },
+              migrationAnnotations: [
+                {
+                  findingCode: 'UNMAPPED_LANGUAGE_CODE',
+                  prefix: 'OFFENE MIGRATIONSFRAGE',
+                  lines: [
+                    `(UNMAPPED_LANGUAGE_CODE) Avaya language code "${langNorm.rawLanguage}" could not be mapped to a known Genesys language tag — fell back to "${normalizedLang}".`,
+                  ],
+                  mode: 'strict',
+                },
+              ],
+            }
+          : {}),
         isTerminal: false,
       });
       return emitted;
@@ -2060,21 +2335,26 @@ export function buildMigrationFlowGraph(
 
     // QUEUE TO SKILLSET (Terminal!)
     const queueMatch = trimmed.match(
-      /\bQUEUE\s+TO\s+(?:NETWORK\s+)?(?:SKILLSET|AGENT)\s+(.+?)(?:\s+WITH\s+PRIORITY\s+(\d{1,5})|\s+PRIORITY\s+(\d{1,5})|$)/i
+      /\bQUEUE\s+TO\s+(?:NETWORK\s+)?(?:SKILLSET|AGENT)\s+(.+?)(?:\s+WITH\s+PRIORITY\s+(\d{1,8})|\s+PRIORITY\s+(\d{1,8})|$)/i
     );
     if (queueMatch) {
       const inlinePrioRaw = queueMatch[2] || queueMatch[3];
+      let inlineMappedPrio: ReturnType<typeof mapAvayaPriorityToGenesys> | undefined;
       if (inlinePrioRaw) {
-        const prioVal = Number(inlinePrioRaw);
-        if (Number.isFinite(prioVal)) {
+        const rawPrioVal = Number(inlinePrioRaw);
+        if (Number.isFinite(rawPrioVal)) {
+          inlineMappedPrio = mapAvayaPriorityToGenesys(rawPrioVal, ctx.priorityMappingPolicy);
           emitted.push({
             id: nextStepId('prio'),
             kind: 'setPriority',
             lineNumber,
             avayaCommand: 'QUEUE WITH PRIORITY',
-            label: `Set Priority: ${prioVal}`,
-            target: String(prioVal),
-            priorityValue: prioVal,
+            label: `Set Priority: ${inlineMappedPrio.mappedPriorityValue}`,
+            target: String(inlineMappedPrio.mappedPriorityValue),
+            priorityValue: inlineMappedPrio.mappedPriorityValue,
+            originalPriorityValue: inlineMappedPrio.rawPriorityValue,
+            priorityMappingMode: inlineMappedPrio.mode,
+            priorityScope: 'pre_queue_consumed',
             isTerminal: false,
           });
         }
@@ -2108,6 +2388,13 @@ export function buildMigrationFlowGraph(
           targetSlug: toCleanGraphSlug(items[0], 'Default_Queue'),
           skills: isMulti ? items : undefined,
           isMultiSkillset: isMulti,
+          ...(inlineMappedPrio
+            ? {
+                priorityValue: inlineMappedPrio.mappedPriorityValue,
+                originalPriorityValue: inlineMappedPrio.rawPriorityValue,
+                priorityMappingMode: inlineMappedPrio.mode,
+              }
+            : {}),
           warning: isMulti
             ? 'Multi-Skillset in eine Ziel-Queue + ACD Skills & Bullseye-Ringe umbauen'
             : undefined,
@@ -2132,12 +2419,6 @@ export function buildMigrationFlowGraph(
           if (secLine <= lineNumber) {
             backwardGotoCount += 1;
             const msg = `Unstrukturiertes Rückwärts-GOTO in Loop umbauen (GOTO ${rawTarget} in Zeile ${lineNumber} -> SECTION ${rawTarget} in Zeile ${secLine}).`;
-            warnings.push({
-              code: 'BACKWARD_GOTO_LOOP',
-              severity: 'warning',
-              message: msg,
-              lineNumber,
-            });
             const loopIdxVar = registry.ensureTaskVar(
               taskVars,
               `loopIndex_${toCleanGraphSlug(rawTarget, 'sec')}`,
@@ -2152,22 +2433,11 @@ export function buildMigrationFlowGraph(
               label: `Loop: ${rawTarget}`,
               target: rawTarget,
               targetSlug: toCleanGraphSlug(rawTarget, 'SectionLoop'),
+              targetTaskRefId: secRefId,
               isBackwardGoto: true,
               maxLoopCount: 5,
               currentIndexVarName: loopIdxVar.name,
-              bodySteps: [
-                {
-                  id: nextStepId('aud'),
-                  kind: 'playAudio',
-                  lineNumber,
-                  avayaCommand: 'LOOP_RETRY_STEP',
-                  label: `Wiederholung Abschnitt ${rawTarget}`,
-                  target: `Retry_${toCleanGraphSlug(rawTarget, 'Section')}`,
-                  targetSlug: `Retry_${toCleanGraphSlug(rawTarget, 'Section')}`,
-                  ttsText: `Wiederhole Abschnitt ${rawTarget} (max. 5 Durchlaeufe).`,
-                  isTerminal: false,
-                },
-              ],
+              bodySteps: [],
               warning: msg,
               isTerminal: false,
             });
@@ -2195,15 +2465,21 @@ export function buildMigrationFlowGraph(
       return emitted;
     }
 
-    // GIVE CDN / TRANSFER TO / ROUTE CALL -> Normalized Transfer Target (Terminal!)
+    // GIVE CDN / TRANSFER TO / ROUTE CALL / ROUTE TO -> Normalized Transfer Target (Terminal!)
     const transferMatch = trimmed.match(
-      /\b(GIVE\s+CDN|TRANSFER\s+TO|ROUTE\s+CALL(?:\s+TO)?)\s+(?:CDN\s+|VDN\s+|SCRIPT\s+)?(?:"([^"]+)"|'([^']+)'|(\+?\d{2,18}|[A-Za-zÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß_.-]*))/i
+      /\b(GIVE\s+CDN|TRANSFER\s+TO|ROUTE(?:\s+CALL)?(?:\s+TO)?)\s+(?:CDN\s+|VDN\s+|SCRIPT\s+)?(?:"([^"]+)"|'([^']+)'|(\+?\d{2,18}|[A-Za-zÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß_.-]*))/i
     );
     if (transferMatch) {
       const cmd = transferMatch[1].replace(/\s+/g, ' ').trim().toUpperCase();
       const rawTarget = resolveStaticVar(transferMatch[2] || transferMatch[3] || transferMatch[4] || '');
       if (rawTarget) {
-        const norm = normalizeTransferTarget(rawTarget, lineNumber, ctx.knownKeyLookup, node.scriptKey);
+        const norm = normalizeTransferTarget(
+          rawTarget,
+          lineNumber,
+          ctx.knownKeyLookup,
+          node.scriptKey,
+          transferTargetOptions
+        );
         normalizedTargets.push(norm);
         if (norm.kind === 'internal-script') {
           emitted.push(...handleSubscriptOrExternalCall(rawTarget, cmd, lineNumber, taskVars, activeDigitsVarRef));
@@ -2313,23 +2589,45 @@ export function buildMigrationFlowGraph(
     if (!knownPrimaryKey && (FLIXCHECK_RE.test(clean) || /flixcheck/i.test(waypointReason || ''))) {
       flixcheckApiCount += 1;
       const statusVar = registry.ensureTaskVar(taskVars, 'flixcheckStatus', 'string', '');
+      const subInputs: MigrationDataActionInput[] = [
+        { name: 'callerAni', expr: 'Call.Ani' },
+        { name: 'dialedDnis', expr: 'Call.Dnis' },
+      ];
+      if (taskVars.has(activeDigitsVarRef.name.toLowerCase())) {
+        subInputs.push({ name: 'mobileNumber', expr: `Task.${activeDigitsVarRef.name}` });
+      }
+      if (
+        integrationRisks.flixcheckContract.templateId &&
+        !isHardcodedApiSecretAssignment('templateId', integrationRisks.flixcheckContract.templateId)
+      ) {
+        subInputs.push({
+          name: 'templateId',
+          expr: `"${redactGraphStr(integrationRisks.flixcheckContract.templateId).replace(/"/g, '\\"')}"`,
+        });
+      }
+      if (
+        integrationRisks.flixcheckContract.channel &&
+        integrationRisks.flixcheckContract.channel !== 'unknown'
+      ) {
+        subInputs.push({ name: 'channel', expr: `"${integrationRisks.flixcheckContract.channel}"` });
+      }
+      if (integrationRisks.flixcheckContract.endpointPath) {
+        subInputs.push({
+          name: 'endpointPath',
+          expr: `"${redactGraphStr(integrationRisks.flixcheckContract.endpointPath).replace(/"/g, '\\"')}"`,
+        });
+      }
       return [
         {
           id: nextStepId('da'),
           kind: 'callDataAction',
           lineNumber,
           avayaCommand: cmdLabel,
-          label: `Data Action: FlixCheck (${clean})`,
-          target: clean,
+          label: `Data Action: FlixCheck (${redactGraphStr(clean)})`,
+          target: redactGraphStr(clean),
           targetSlug: toCleanGraphSlug(clean, 'FlixCheck_Action'),
           dataActionCategory: 'FlixCheck_API',
-          dataActionInputs: [
-            { name: 'callerAni', expr: 'Call.Ani' },
-            { name: 'dialedDnis', expr: 'Call.Dnis' },
-            ...(taskVars.has(activeDigitsVarRef.name.toLowerCase())
-              ? [{ name: 'mobileNumber', expr: `Task.${activeDigitsVarRef.name}` }]
-              : []),
-          ],
+          dataActionInputs: subInputs,
           dataActionOutputs: [
             {
               field: 'status',
@@ -2379,9 +2677,25 @@ export function buildMigrationFlowGraph(
       ];
     }
 
-    // Pure numeric CDN not in known scripts -> normalized target
-    if (!knownPrimaryKey && /^\+?\d{2,18}$/.test(clean)) {
-      const norm = normalizeTransferTarget(clean, lineNumber, ctx.knownKeyLookup, node.scriptKey);
+    // Pure numeric CDN not in known scripts OR explicit targetClassificationOverride -> normalized target
+    const explicitSubflowOverride = lookupTargetClassificationOverride(
+      clean,
+      clean.replace(/[\s\-()/]+/g, ''),
+      matchKey,
+      ctx.targetClassificationOverrides
+    );
+    if (
+      explicitSubflowOverride === 'external-e164' ||
+      explicitSubflowOverride === 'internal-queue' ||
+      (!knownPrimaryKey && /^\+?\d{2,18}$/.test(clean) && explicitSubflowOverride !== 'internal-script')
+    ) {
+      const norm = normalizeTransferTarget(
+        clean,
+        lineNumber,
+        ctx.knownKeyLookup,
+        node.scriptKey,
+        transferTargetOptions
+      );
       normalizedTargets.push(norm);
       if (norm.kind === 'external-e164') {
         return [
@@ -2395,24 +2709,28 @@ export function buildMigrationFlowGraph(
             originalTransferTarget: norm.originalTarget,
             normalizedE164: norm.normalizedTarget,
             normalizationNote: norm.note,
+            resolvedTargetType: 'externalNumber',
             isTerminal: true,
           },
         ];
       }
-      return [
-        {
-          id: nextStepId('acd'),
-          kind: 'transferToAcd',
-          lineNumber,
-          avayaCommand: cmdLabel,
-          label: `ACD Queue (CDN): ${norm.normalizedTarget}`,
-          target: norm.normalizedTarget,
-          targetSlug: norm.normalizedTarget,
-          originalTransferTarget: norm.originalTarget,
-          normalizationNote: norm.note,
-          isTerminal: true,
-        },
-      ];
+      if (norm.kind === 'internal-queue') {
+        return [
+          {
+            id: nextStepId('acd'),
+            kind: 'transferToAcd',
+            lineNumber,
+            avayaCommand: cmdLabel,
+            label: `ACD Queue (CDN): ${norm.normalizedTarget}`,
+            target: norm.normalizedTarget,
+            targetSlug: norm.normalizedTarget,
+            originalTransferTarget: norm.originalTarget,
+            normalizationNote: norm.note,
+            resolvedTargetType: 'queue',
+            isTerminal: true,
+          },
+        ];
+      }
     }
 
     const targetPoolKey = knownPrimaryKey || matchKey;
@@ -3342,6 +3660,10 @@ export function buildMigrationFlowGraph(
 
   // Build each SECTION into a real MigrationTaskGraph
   const tasks: MigrationTaskGraph[] = [];
+  const parsedSectionRecords: Array<{
+    sec: SectionBlock;
+    topLevelUnattachedWaits: string[];
+  }> = [];
   const deadPathCounter = { pruned: 0 };
 
   for (let sIdx = 0; sIdx < rawSections.length; sIdx += 1) {
@@ -3492,7 +3814,13 @@ export function buildMigrationFlowGraph(
             isTerminal: false,
           });
         } else if (edge.targetType === 'CDN_NUMBER') {
-          const norm = normalizeTransferTarget(edge.rawTarget, edge.lineNumber, ctx.knownKeyLookup, node.scriptKey);
+          const norm = normalizeTransferTarget(
+            edge.rawTarget,
+            edge.lineNumber,
+            ctx.knownKeyLookup,
+            node.scriptKey,
+            transferTargetOptions
+          );
           normalizedTargets.push(norm);
           if (norm.kind === 'external-e164') {
             fallbackBody.push({
@@ -3600,8 +3928,839 @@ export function buildMigrationFlowGraph(
     };
     tagSectionHint(steps, sec.rawName);
 
+    tasks.push({
+      refId: sec.refId,
+      name: sec.refId,
+      kind: sec.isEntry ? 'entry' : 'section',
+      originalTarget: sec.rawName,
+      isProtectedHandler: isProtectedHandlerSectionName(sec.rawName),
+      taskVariables: Array.from(taskVars.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      steps,
+    });
+    parsedSectionRecords.push({ sec, topLevelUnattachedWaits });
+  }
+
+  const appendComment = (target: MigrationStep, line: string) => {
+    const clean = line.trim();
+    if (!clean) return;
+    const existing = (target.yamlComment || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existing.includes(clean)) {
+      existing.push(clean);
+      target.yamlComment = existing.join('\n');
+    }
+  };
+
+  const appendAnnotation = (
+    target: MigrationStep,
+    findingCode: StepProvenanceFinding['code'],
+    prefix: StepMigrationAnnotation['prefix'],
+    lines: string[],
+    mode: 'strict' | 'stub' | 'resolved'
+  ) => {
+    const cleaned = lines.map((l) => l.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    target.migrationAnnotations = target.migrationAnnotations || [];
+    const dup = target.migrationAnnotations.some(
+      (a) =>
+        a.findingCode === findingCode &&
+        a.prefix === prefix &&
+        a.lines.join('\n') === cleaned.join('\n')
+    );
+    if (!dup) {
+      target.migrationAnnotations.push({ findingCode, prefix, lines: cleaned, mode });
+    }
+  };
+
+  const appendFinding = (target: MigrationStep, finding: StepProvenanceFinding) => {
+    if (!target.provenanceFinding) {
+      target.provenanceFinding = finding;
+      return;
+    }
+    if (
+      target.provenanceFinding.code === finding.code &&
+      target.provenanceFinding.variableName === finding.variableName &&
+      target.provenanceFinding.message === finding.message
+    ) {
+      return;
+    }
+    target.additionalFindings = target.additionalFindings || [];
+    const exists = target.additionalFindings.some(
+      (f) =>
+        f.code === finding.code &&
+        f.variableName === finding.variableName &&
+        f.message === finding.message
+    );
+    if (!exists) {
+      target.additionalFindings.push(finding);
+    }
+  };
+
+  // ============================================================================
+  // GEN-09: Post-Queue-Extraktion VOR pruneDeadPaths
+  // Wartebezogene Schritte (GIVE MUSIC, WAIT, GIVE RAN, SET PRIORITY, CALLBACK,
+  // queuebezogene GOTO-Fortsetzungen) nach QUEUE TO SKILLSET konservativ sichern,
+  // komplexe/unklare Post-Queue-Verzweigungen als IN_QUEUE_COMPLEX_LOGIC_REVIEW markieren.
+  // ============================================================================
+  const extractedInQueueSegments: MigrationInQueueSegment[] = [];
+  const inQueueConsumedSectionRefs = new Set<string>();
+  const extractedInQueueWaitIds = new Set<string>();
+  let hasEmittedInQueueWarning = warnings.some((w) => w.code === 'IN_QUEUE_FLOW_REQUIRED');
+  const prePruneTaskByRef = new Map<string, MigrationTaskGraph>(tasks.map((t) => [t.refId, t]));
+
+  const isPureTerminalDisconnect = (st: MigrationStep): boolean =>
+    st.kind === 'disconnect' &&
+    st.avayaCommand !== 'GIVE BUSY' &&
+    !/^FALLBACK/i.test(st.avayaCommand || '');
+
+  const isSimpleInQueueStep = (st: MigrationStep): boolean =>
+    st.kind === 'playHoldMusic' ||
+    st.kind === 'delay' ||
+    st.kind === 'playAudio' ||
+    st.kind === 'setPriority' ||
+    st.kind === 'createCallback';
+
+  const cloneStepShallowTree = (st: MigrationStep): MigrationStep => ({
+    ...st,
+    ...(st.skills ? { skills: [...st.skills] } : {}),
+    ...(st.yesSteps ? { yesSteps: st.yesSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.noSteps ? { noSteps: st.noSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.openSteps ? { openSteps: st.openSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.closedSteps ? { closedSteps: st.closedSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.holidaySteps ? { holidaySteps: st.holidaySteps.map(cloneStepShallowTree) } : {}),
+    ...(st.successSteps ? { successSteps: st.successSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.failureSteps ? { failureSteps: st.failureSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.timeoutSteps ? { timeoutSteps: st.timeoutSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.foundSteps ? { foundSteps: st.foundSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.notFoundSteps ? { notFoundSteps: st.notFoundSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.bodySteps ? { bodySteps: st.bodySteps.map(cloneStepShallowTree) } : {}),
+    ...(st.defaultSteps ? { defaultSteps: st.defaultSteps.map(cloneStepShallowTree) } : {}),
+    ...(st.cases
+      ? { cases: st.cases.map((c) => ({ ...c, steps: c.steps.map(cloneStepShallowTree) })) }
+      : {}),
+  });
+
+  const markUnmappedWaitsInRange = (
+    secName: string,
+    afterLineExclusive: number,
+    upToLineExclusive: number,
+    unmappedOut: string[]
+  ): string[] => {
+    const foundMsgs: string[] = [];
+    for (const rec of sourceWaitStatements) {
+      if (
+        rec.status === 'unmapped_syntax' &&
+        rec.section === secName &&
+        rec.lineNumber > afterLineExclusive &&
+        rec.lineNumber < upToLineExclusive
+      ) {
+        rec.extractedToInQueue = true;
+        extractedInQueueWaitIds.add(rec.id);
+        if (!unmappedOut.includes(rec.id)) {
+          unmappedOut.push(rec.id);
+        }
+        foundMsgs.push(`${rec.rawCommand} (Zeile ${rec.lineNumber})`);
+      }
+    }
+    return foundMsgs;
+  };
+
+  const markDelayRecordExtracted = (step: MigrationStep) => {
+    if (!step.sourceWaitId) return;
+    const rec = sourceWaitStatements.find((w) => w.id === step.sourceWaitId);
+    if (rec) {
+      rec.extractedToInQueue = true;
+      extractedInQueueWaitIds.add(rec.id);
+    }
+  };
+
+  const extractPostQueueTail = (
+    trailing: MigrationStep[],
+    sectionName: string,
+    ownerTaskRefId: string,
+    afterLine: number,
+    visitedSectionRefs: Set<string>,
+    outSteps: MigrationStep[],
+    followedSections: string[],
+    unmappedWaitIds: string[]
+  ): { consumedCount: number; hasComplexLogic: boolean; complexReason?: string } => {
+    let consumedCount = 0;
+    let hasComplexLogic = false;
+    let complexReason: string | undefined;
+    let lastSafeLine = afterLine;
+    let stopLineExclusive = Infinity;
+
+    for (let k = 0; k < trailing.length; k += 1) {
+      const st = trailing[k];
+
+      if (isSimpleInQueueStep(st)) {
+        const cloned = cloneStepShallowTree(st);
+        outSteps.push(cloned);
+        markDelayRecordExtracted(st);
+        lastSafeLine = Math.max(lastSafeLine, st.lineNumber || lastSafeLine);
+        consumedCount += 1;
+        continue;
+      }
+
+      if (isPureTerminalDisconnect(st)) {
+        stopLineExclusive = st.lineNumber > 0 ? st.lineNumber : Infinity;
+        break;
+      }
+
+      if (st.kind === 'jumpToReusableTask' && st.targetTaskRefId) {
+        const targetTask = prePruneTaskByRef.get(st.targetTaskRefId);
+        if (!targetTask || st.targetTaskRefId === 'Fallback_Error_Task') {
+          hasComplexLogic = true;
+          complexReason = `Post-Queue-GOTO auf "${st.target || st.targetTaskRefId}" (Zeile ${st.lineNumber}) ist nicht als reine Wartelogik auflösbar.`;
+          stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+          break;
+        }
+        if (visitedSectionRefs.has(targetTask.refId)) {
+          if (targetTask.refId === ownerTaskRefId) {
+            hasComplexLogic = true;
+            complexReason = `Post-Queue-GOTO springt auf Queue-Abschnitt "${targetTask.originalTarget || targetTask.refId}" (Zeile ${st.lineNumber}) zurück.`;
+          } else {
+            consumedCount += 1;
+          }
+          stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+          break;
+        }
+        visitedSectionRefs.add(targetTask.refId);
+        followedSections.push(targetTask.originalTarget || targetTask.refId);
+        inQueueConsumedSectionRefs.add(targetTask.refId);
+        const subSteps: MigrationStep[] = [];
+        const subRes = extractPostQueueTail(
+          targetTask.steps,
+          targetTask.originalTarget || targetTask.refId,
+          ownerTaskRefId,
+          0,
+          visitedSectionRefs,
+          subSteps,
+          followedSections,
+          unmappedWaitIds
+        );
+        outSteps.push(...subSteps);
+        if (subRes.hasComplexLogic) {
+          hasComplexLogic = true;
+          complexReason = subRes.complexReason;
+        }
+        consumedCount += 1;
+        stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+        break;
+      }
+
+      if (st.kind === 'loop' && st.isBackwardGoto) {
+        const targetLower = (st.target || '').toLowerCase();
+        const targetRefId = sectionRefIdByLower.get(targetLower);
+        if (
+          targetRefId &&
+          targetRefId !== ownerTaskRefId &&
+          !visitedSectionRefs.has(targetRefId) &&
+          prePruneTaskByRef.has(targetRefId)
+        ) {
+          const targetTask = prePruneTaskByRef.get(targetRefId)!;
+          visitedSectionRefs.add(targetRefId);
+          followedSections.push(targetTask.originalTarget || targetRefId);
+          inQueueConsumedSectionRefs.add(targetRefId);
+          const subSteps: MigrationStep[] = [];
+          const subRes = extractPostQueueTail(
+            targetTask.steps,
+            targetTask.originalTarget || targetRefId,
+            ownerTaskRefId,
+            0,
+            visitedSectionRefs,
+            subSteps,
+            followedSections,
+            unmappedWaitIds
+          );
+          outSteps.push(...subSteps);
+          const clonedLoop = cloneStepShallowTree(st);
+          clonedLoop.loopClass = 'post_queue_loop';
+          outSteps.push(clonedLoop);
+          if (subRes.hasComplexLogic) {
+            hasComplexLogic = true;
+            complexReason = subRes.complexReason;
+          }
+          consumedCount += 1;
+          stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+          break;
+        }
+        if (targetRefId && targetRefId !== ownerTaskRefId && visitedSectionRefs.has(targetRefId)) {
+          const clonedLoop = cloneStepShallowTree(st);
+          clonedLoop.loopClass = 'post_queue_loop';
+          outSteps.push(clonedLoop);
+          consumedCount += 1;
+          stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+          break;
+        }
+        const clonedLoop = cloneStepShallowTree(st);
+        clonedLoop.loopClass = 'post_queue_loop';
+        outSteps.push(clonedLoop);
+        consumedCount += 1;
+        hasComplexLogic = true;
+        complexReason = `Rückwärts-GOTO nach "${st.target || sectionName}" (Zeile ${st.lineNumber}) nach QUEUE TO SKILLSET erfordert manuelle Prüfung der In-Queue-Schleife.`;
+        stopLineExclusive = st.lineNumber > 0 ? st.lineNumber + 1 : Infinity;
+        break;
+      }
+
+      hasComplexLogic = true;
+      complexReason = `Komplexe/nicht-wartebezogene Post-Queue-Logik ("${st.avayaCommand}", Zeile ${st.lineNumber}) nach QUEUE TO SKILLSET erkannt.`;
+      stopLineExclusive = st.lineNumber > 0 ? st.lineNumber : Infinity;
+      break;
+    }
+
+    const unmappedDetails = markUnmappedWaitsInRange(
+      sectionName,
+      afterLine,
+      stopLineExclusive,
+      unmappedWaitIds
+    );
+    if (unmappedDetails.length > 0 && !hasComplexLogic) {
+      hasComplexLogic = true;
+      complexReason = `Dynamisches/nicht abbildbares WAIT (${unmappedDetails.join(', ')}) im Post-Queue-Pfad erfordert manuelle Prüfung im In-Queue Call Flow.`;
+    }
+
+    return { consumedCount, hasComplexLogic, complexReason };
+  };
+
+  const extractInQueueFromStepTree = (
+    list: MigrationStep[],
+    sectionName: string,
+    ownerTaskRefId: string
+  ) => {
+    for (let i = 0; i < list.length; i += 1) {
+      const st = list[i];
+
+      if (st.yesSteps) extractInQueueFromStepTree(st.yesSteps, sectionName, ownerTaskRefId);
+      if (st.noSteps) extractInQueueFromStepTree(st.noSteps, sectionName, ownerTaskRefId);
+      if (st.openSteps) extractInQueueFromStepTree(st.openSteps, sectionName, ownerTaskRefId);
+      if (st.closedSteps) extractInQueueFromStepTree(st.closedSteps, sectionName, ownerTaskRefId);
+      if (st.holidaySteps) extractInQueueFromStepTree(st.holidaySteps, sectionName, ownerTaskRefId);
+      if (st.successSteps) extractInQueueFromStepTree(st.successSteps, sectionName, ownerTaskRefId);
+      if (st.failureSteps) extractInQueueFromStepTree(st.failureSteps, sectionName, ownerTaskRefId);
+      if (st.timeoutSteps) extractInQueueFromStepTree(st.timeoutSteps, sectionName, ownerTaskRefId);
+      if (st.foundSteps) extractInQueueFromStepTree(st.foundSteps, sectionName, ownerTaskRefId);
+      if (st.notFoundSteps) extractInQueueFromStepTree(st.notFoundSteps, sectionName, ownerTaskRefId);
+      if (st.bodySteps) extractInQueueFromStepTree(st.bodySteps, sectionName, ownerTaskRefId);
+      if (st.defaultSteps) extractInQueueFromStepTree(st.defaultSteps, sectionName, ownerTaskRefId);
+      if (st.cases) {
+        st.cases.forEach((c) => extractInQueueFromStepTree(c.steps, sectionName, ownerTaskRefId));
+      }
+
+      if (st.kind === 'transferToAcd' && /^QUEUE\b/i.test(st.avayaCommand || '')) {
+        const trailing = list.slice(i + 1);
+        const outSteps: MigrationStep[] = [];
+        const followedSections: string[] = [];
+        const unmappedWaitIds: string[] = [];
+        const visitedSectionRefs = new Set<string>([ownerTaskRefId]);
+
+        const tailRes = extractPostQueueTail(
+          trailing,
+          sectionName,
+          ownerTaskRefId,
+          st.lineNumber || 0,
+          visitedSectionRefs,
+          outSteps,
+          followedSections,
+          unmappedWaitIds
+        );
+
+        if (outSteps.length > 0 || tailRes.hasComplexLogic || unmappedWaitIds.length > 0) {
+          const segment: MigrationInQueueSegment = {
+            sourceQueueStepId: st.id,
+            sourceQueueTarget: st.targetSlug || st.target || 'Default_Queue',
+            sourceLineNumber: st.lineNumber,
+            sourceSection: sectionName,
+            steps: outSteps,
+            hasComplexLogicReview: tailRes.hasComplexLogic,
+            ...(tailRes.complexReason ? { reviewReason: tailRes.complexReason } : {}),
+            ...(followedSections.length > 0
+              ? { followedSections: Array.from(new Set(followedSections)) }
+              : {}),
+            ...(unmappedWaitIds.length > 0 ? { unmappedWaitIds } : {}),
+          };
+          st.inQueueSegment = segment;
+          extractedInQueueSegments.push(segment);
+
+          if (outSteps.length > 0 && !hasEmittedInQueueWarning) {
+            hasEmittedInQueueWarning = true;
+            warnings.push({
+              code: 'IN_QUEUE_FLOW_REQUIRED',
+              severity: 'warning',
+              message: `Wartebehandlung nach QUEUE TO SKILLSET (Zeile ${st.lineNumber}): ${outSteps.length} Post-Queue-Schritt(e) für den Genesys In-Queue Call Flow extrahiert.`,
+              lineNumber: st.lineNumber,
+            });
+          }
+
+          if (tailRes.hasComplexLogic) {
+            const reviewMsg = `${tailRes.complexReason || 'Komplexe Post-Queue-Logik nach QUEUE TO SKILLSET erkannt.'} Logik im In-Queue Call Flow fachlich prüfen statt automatisch umzubauen.`;
+            if (
+              !warnings.some(
+                (w) =>
+                  w.code === 'IN_QUEUE_COMPLEX_LOGIC_REVIEW' &&
+                  w.lineNumber === st.lineNumber &&
+                  w.message === reviewMsg
+              )
+            ) {
+              warnings.push({
+                code: 'IN_QUEUE_COMPLEX_LOGIC_REVIEW',
+                severity: 'warning',
+                message: reviewMsg,
+                lineNumber: st.lineNumber,
+              });
+            }
+            appendFinding(st, {
+              severity: 'WARN',
+              code: 'IN_QUEUE_COMPLEX_LOGIC_REVIEW',
+              message: reviewMsg,
+            });
+            appendAnnotation(
+              st,
+              'IN_QUEUE_COMPLEX_LOGIC_REVIEW',
+              'OFFENE MIGRATIONSFRAGE',
+              [reviewMsg],
+              ctx.compatibilityStubMode ? 'stub' : 'strict'
+            );
+            appendComment(st, `OFFENE MIGRATIONSFRAGE: ${reviewMsg}`);
+          }
+
+          if (tailRes.consumedCount > 0) {
+            list.splice(i + 1, tailRes.consumedCount);
+          }
+        }
+      }
+    }
+  };
+
+  for (let sIdx = 0; sIdx < parsedSectionRecords.length; sIdx += 1) {
+    const task = tasks[sIdx];
+    const { sec } = parsedSectionRecords[sIdx];
+    extractInQueueFromStepTree(task.steps, sec.rawName, task.refId);
+  }
+
+  // Mark post-queue setPriority steps inside extracted In-Queue segments (GEN-12)
+  const tagInQueueSegmentPriorities = (list: MigrationStep[]) => {
+    for (const st of list) {
+      if (st.kind === 'setPriority') {
+        st.priorityScope = 'post_queue_inqueue';
+      }
+      if (st.kind === 'loop' && st.isBackwardGoto && !st.loopClass) {
+        st.loopClass = 'post_queue_loop';
+      }
+      if (st.bodySteps) tagInQueueSegmentPriorities(st.bodySteps);
+    }
+  };
+  for (const seg of extractedInQueueSegments) {
+    tagInQueueSegmentPriorities(seg.steps);
+    if (seg.steps.some((st) => st.kind === 'loop' && st.isBackwardGoto)) {
+      const targetName = seg.followedSections?.[0] || seg.sourceQueueTarget;
+      const lineNum =
+        seg.steps.find((st) => st.kind === 'loop')?.lineNumber || seg.sourceLineNumber;
+      const msg = `Unstrukturiertes Rückwärts-GOTO in Loop umbauen (GOTO ${targetName} in Zeile ${lineNum} -> In-Queue-Warteschleife).`;
+      if (!warnings.some((w) => w.code === 'BACKWARD_GOTO_LOOP' && w.lineNumber === lineNum)) {
+        warnings.push({
+          code: 'BACKWARD_GOTO_LOOP',
+          severity: 'warning',
+          message: msg,
+          lineNumber: lineNum,
+        });
+      }
+    }
+  }
+
+  // ============================================================================
+  // GEN-11: 4-Klassen-Rückwärts-GOTO-Klassifikation & Strukturierte Body-Hebung
+  //   1. post_queue_loop: bereits oben in inQueueSegments extrahiert
+  //   2. dtmf_retry_loop: Single-Entry Rückwärts-GOTO in derselben Section mit DTMF/Collect/Menu
+  //   3. structured_single_entry_loop: Single-Entry Rückwärts-GOTO in derselben Section mit echten Body-Steps
+  //   4. unstructured_cycle: Cross-Section-GOTO, Mehrfach-Rückwärts-GOTO oder leerer/degenerierter Zyklus
+  // ============================================================================
+  const collectBackwardLoopMarkers = (list: MigrationStep[], out: MigrationStep[]) => {
+    for (const st of list) {
+      if (st.kind === 'loop' && st.isBackwardGoto) {
+        out.push(st);
+      }
+      if (st.yesSteps) collectBackwardLoopMarkers(st.yesSteps, out);
+      if (st.noSteps) collectBackwardLoopMarkers(st.noSteps, out);
+      if (st.openSteps) collectBackwardLoopMarkers(st.openSteps, out);
+      if (st.closedSteps) collectBackwardLoopMarkers(st.closedSteps, out);
+      if (st.holidaySteps) collectBackwardLoopMarkers(st.holidaySteps, out);
+      if (st.successSteps) collectBackwardLoopMarkers(st.successSteps, out);
+      if (st.failureSteps) collectBackwardLoopMarkers(st.failureSteps, out);
+      if (st.timeoutSteps) collectBackwardLoopMarkers(st.timeoutSteps, out);
+      if (st.foundSteps) collectBackwardLoopMarkers(st.foundSteps, out);
+      if (st.notFoundSteps) collectBackwardLoopMarkers(st.notFoundSteps, out);
+      if (st.bodySteps) collectBackwardLoopMarkers(st.bodySteps, out);
+      if (st.defaultSteps) collectBackwardLoopMarkers(st.defaultSteps, out);
+      if (st.cases) st.cases.forEach((c) => collectBackwardLoopMarkers(c.steps, out));
+    }
+  };
+
+  const stepSubtreeContainsMarker = (st: MigrationStep, markerId: string): boolean => {
+    if (st.id === markerId) return true;
+    const lists: Array<MigrationStep[] | undefined> = [
+      st.yesSteps,
+      st.noSteps,
+      st.openSteps,
+      st.closedSteps,
+      st.holidaySteps,
+      st.successSteps,
+      st.failureSteps,
+      st.timeoutSteps,
+      st.foundSteps,
+      st.notFoundSteps,
+      st.bodySteps,
+      st.defaultSteps,
+      ...(st.cases ? st.cases.map((c) => c.steps) : []),
+    ];
+    return lists.some((l) => (l || []).some((child) => stepSubtreeContainsMarker(child, markerId)));
+  };
+
+  const stepTreeHasDtmfRetrySemantics = (list: MigrationStep[]): boolean => {
+    for (const st of list) {
+      if (st.kind === 'collectInput' || st.kind === 'menu') return true;
+      if (
+        st.kind === 'decision' &&
+        /\b(?:collectedDigits|DIGITS|INPUT|DTMF|OUT\s+OF\s+RANGE|INVALID\s+INPUT)\b/i.test(
+          `${st.expression || ''} ${st.rawCondition || ''}`
+        )
+      ) {
+        return true;
+      }
+      if (
+        (st.yesSteps && stepTreeHasDtmfRetrySemantics(st.yesSteps)) ||
+        (st.noSteps && stepTreeHasDtmfRetrySemantics(st.noSteps)) ||
+        (st.successSteps && stepTreeHasDtmfRetrySemantics(st.successSteps)) ||
+        (st.failureSteps && stepTreeHasDtmfRetrySemantics(st.failureSteps)) ||
+        (st.openSteps && stepTreeHasDtmfRetrySemantics(st.openSteps)) ||
+        (st.closedSteps && stepTreeHasDtmfRetrySemantics(st.closedSteps)) ||
+        (st.holidaySteps && stepTreeHasDtmfRetrySemantics(st.holidaySteps)) ||
+        (st.foundSteps && stepTreeHasDtmfRetrySemantics(st.foundSteps)) ||
+        (st.notFoundSteps && stepTreeHasDtmfRetrySemantics(st.notFoundSteps)) ||
+        (st.defaultSteps && stepTreeHasDtmfRetrySemantics(st.defaultSteps)) ||
+        (st.cases && st.cases.some((c) => stepTreeHasDtmfRetrySemantics(c.steps)))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const cloneLoopExitTail = (list: MigrationStep[]): MigrationStep[] =>
+    list.map((st) => ({
+      ...st,
+      id: nextStepId('lex'),
+      ...(st.skills ? { skills: [...st.skills] } : {}),
+      ...(st.yesSteps ? { yesSteps: cloneLoopExitTail(st.yesSteps) } : {}),
+      ...(st.noSteps ? { noSteps: cloneLoopExitTail(st.noSteps) } : {}),
+      ...(st.openSteps ? { openSteps: cloneLoopExitTail(st.openSteps) } : {}),
+      ...(st.closedSteps ? { closedSteps: cloneLoopExitTail(st.closedSteps) } : {}),
+      ...(st.holidaySteps ? { holidaySteps: cloneLoopExitTail(st.holidaySteps) } : {}),
+      ...(st.successSteps ? { successSteps: cloneLoopExitTail(st.successSteps) } : {}),
+      ...(st.failureSteps ? { failureSteps: cloneLoopExitTail(st.failureSteps) } : {}),
+      ...(st.timeoutSteps ? { timeoutSteps: cloneLoopExitTail(st.timeoutSteps) } : {}),
+      ...(st.foundSteps ? { foundSteps: cloneLoopExitTail(st.foundSteps) } : {}),
+      ...(st.notFoundSteps ? { notFoundSteps: cloneLoopExitTail(st.notFoundSteps) } : {}),
+      ...(st.bodySteps ? { bodySteps: cloneLoopExitTail(st.bodySteps) } : {}),
+      ...(st.defaultSteps ? { defaultSteps: cloneLoopExitTail(st.defaultSteps) } : {}),
+      ...(st.cases
+        ? { cases: st.cases.map((c) => ({ ...c, steps: cloneLoopExitTail(c.steps) })) }
+        : {}),
+    }));
+
+  const stripLoopMarkerAndWireExit = (
+    list: MigrationStep[],
+    markerId: string,
+    postLoopExitSteps: MigrationStep[]
+  ): MigrationStep[] => {
+    const out: MigrationStep[] = [];
+    for (const st of list) {
+      if (st.id === markerId) {
+        continue;
+      }
+      const copy: MigrationStep = { ...st };
+      if (copy.kind === 'decision') {
+        const yesHadMarker = (copy.yesSteps || []).some((c) =>
+          stepSubtreeContainsMarker(c, markerId)
+        );
+        const noHadMarker = (copy.noSteps || []).some((c) =>
+          stepSubtreeContainsMarker(c, markerId)
+        );
+        if (copy.yesSteps) {
+          copy.yesSteps = stripLoopMarkerAndWireExit(
+            copy.yesSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.noSteps) {
+          copy.noSteps = stripLoopMarkerAndWireExit(
+            copy.noSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        // If one branch jumped back to the loop header and the opposite branch was empty
+        // while postLoopExitSteps exist (e.g. IF COUNT < 3 THEN GOTO Loop END IF; QUEUE TO SKILLSET),
+        // route the non-retry branch into the terminal post-loop continuation so Architect exits cleanly!
+        if (
+          yesHadMarker &&
+          !noHadMarker &&
+          (copy.noSteps || []).length === 0 &&
+          postLoopExitSteps.length > 0
+        ) {
+          copy.noSteps = cloneLoopExitTail(postLoopExitSteps);
+        } else if (
+          noHadMarker &&
+          !yesHadMarker &&
+          (copy.yesSteps || []).length === 0 &&
+          postLoopExitSteps.length > 0
+        ) {
+          copy.yesSteps = cloneLoopExitTail(postLoopExitSteps);
+        }
+      } else {
+        if (copy.yesSteps) {
+          copy.yesSteps = stripLoopMarkerAndWireExit(copy.yesSteps, markerId, postLoopExitSteps);
+        }
+        if (copy.noSteps) {
+          copy.noSteps = stripLoopMarkerAndWireExit(copy.noSteps, markerId, postLoopExitSteps);
+        }
+        if (copy.openSteps) {
+          copy.openSteps = stripLoopMarkerAndWireExit(copy.openSteps, markerId, postLoopExitSteps);
+        }
+        if (copy.closedSteps) {
+          copy.closedSteps = stripLoopMarkerAndWireExit(
+            copy.closedSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.holidaySteps) {
+          copy.holidaySteps = stripLoopMarkerAndWireExit(
+            copy.holidaySteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.successSteps) {
+          copy.successSteps = stripLoopMarkerAndWireExit(
+            copy.successSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.failureSteps) {
+          copy.failureSteps = stripLoopMarkerAndWireExit(
+            copy.failureSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.timeoutSteps) {
+          copy.timeoutSteps = stripLoopMarkerAndWireExit(
+            copy.timeoutSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.foundSteps) {
+          copy.foundSteps = stripLoopMarkerAndWireExit(copy.foundSteps, markerId, postLoopExitSteps);
+        }
+        if (copy.notFoundSteps) {
+          copy.notFoundSteps = stripLoopMarkerAndWireExit(
+            copy.notFoundSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.bodySteps) {
+          copy.bodySteps = stripLoopMarkerAndWireExit(copy.bodySteps, markerId, postLoopExitSteps);
+        }
+        if (copy.defaultSteps) {
+          copy.defaultSteps = stripLoopMarkerAndWireExit(
+            copy.defaultSteps,
+            markerId,
+            postLoopExitSteps
+          );
+        }
+        if (copy.cases) {
+          copy.cases = copy.cases.map((c) => ({
+            ...c,
+            steps: stripLoopMarkerAndWireExit(c.steps, markerId, postLoopExitSteps),
+          }));
+        }
+      }
+      // Drop degenerate decision if both branches became empty after stripping the backward GOTO marker
+      if (
+        copy.kind === 'decision' &&
+        (copy.yesSteps || []).length === 0 &&
+        (copy.noSteps || []).length === 0
+      ) {
+        continue;
+      }
+      out.push(copy);
+    }
+    return out;
+  };
+
+  const annotateUnstructuredCycleOnStep = (
+    step: MigrationStep,
+    reason: string,
+    secName: string
+  ) => {
+    step.loopClass = 'unstructured_cycle';
+    step.hasUnstructuredCycle = true;
+    step.bodySteps = [];
+    const errMsg = `Unstrukturierter Rückwärts-GOTO-Zyklus (UNSTRUCTURED_GOTO_CYCLE, ${reason}) in Section "${secName}" (Zeile ${step.lineNumber}): Kann nicht verlustfrei in eine gültige Architect-Loop-Action gehoben werden — manueller Kontrollfluss-Umbau erforderlich.`;
+    step.warning = errMsg;
+    if (
+      !warnings.some(
+        (w) =>
+          w.code === 'UNSTRUCTURED_GOTO_CYCLE' &&
+          w.lineNumber === step.lineNumber &&
+          w.message === errMsg
+      )
+    ) {
+      warnings.push({
+        code: 'UNSTRUCTURED_GOTO_CYCLE',
+        severity: 'blocker',
+        lineNumber: step.lineNumber,
+        message: errMsg,
+      });
+    }
+    appendFinding(step, {
+      severity: 'ERROR',
+      code: 'UNSTRUCTURED_GOTO_CYCLE',
+      message: errMsg,
+    });
+    appendAnnotation(
+      step,
+      'UNSTRUCTURED_GOTO_CYCLE',
+      'OFFENE MIGRATIONSFRAGE',
+      [errMsg],
+      ctx.compatibilityStubMode ? 'stub' : 'strict'
+    );
+    appendComment(step, `OFFENE MIGRATIONSFRAGE: ${errMsg}`);
+  };
+
+  for (let sIdx = 0; sIdx < parsedSectionRecords.length; sIdx += 1) {
+    const task = tasks[sIdx];
+    const { sec } = parsedSectionRecords[sIdx];
+    if (inQueueConsumedSectionRefs.has(task.refId)) continue;
+
+    const markers: MigrationStep[] = [];
+    collectBackwardLoopMarkers(task.steps, markers);
+    if (markers.length === 0) continue;
+
+    if (markers.length > 1) {
+      for (const m of markers) {
+        annotateUnstructuredCycleOnStep(
+          m,
+          `Mehrfach-Rückwärts-GOTO (${markers.length} Rücksprünge in derselben Section)`,
+          sec.rawName
+        );
+      }
+      continue;
+    }
+
+    const marker = markers[0];
+    const targetLower = (marker.target || '').toLowerCase();
+    const targetRefId = marker.targetTaskRefId || sectionRefIdByLower.get(targetLower);
+    const targetLine = sectionLineByLower.get(targetLower) ?? sec.startLine;
+
+    if (!targetRefId || targetRefId !== task.refId) {
+      annotateUnstructuredCycleOnStep(
+        marker,
+        ` Sektionsübergreifendes Rückwärts-GOTO von "${sec.rawName}" nach "${marker.target || targetRefId || 'Unbekannt'}" (Zeile ${targetLine})`.trim(),
+        sec.rawName
+      );
+      continue;
+    }
+
+    const rootIdx = task.steps.findIndex((st) => stepSubtreeContainsMarker(st, marker.id));
+    if (rootIdx < 0) {
+      annotateUnstructuredCycleOnStep(
+        marker,
+        `Rücksprungziel "${marker.target || sec.rawName}" im lokalen Section-AST nicht eindeutig abgrenzbar`,
+        sec.rawName
+      );
+      continue;
+    }
+
+    const preLoopCandidateSteps = task.steps.slice(0, rootIdx + 1);
+    const postLoopSteps = task.steps.slice(rootIdx + 1);
+    const liftedBody = stripLoopMarkerAndWireExit(
+      preLoopCandidateSteps,
+      marker.id,
+      postLoopSteps
+    );
+
+    if (liftedBody.length === 0) {
+      annotateUnstructuredCycleOnStep(
+        marker,
+        `Leerer Schleifenkörper (unmittelbarer Selbst-Rücksprung GOTO ${marker.target || sec.rawName} ohne echte Body-Statements)`,
+        sec.rawName
+      );
+      continue;
+    }
+
+    const isDtmfRetry = stepTreeHasDtmfRetrySemantics(liftedBody);
+    const loopClass: BackwardGotoLoopClass = isDtmfRetry
+      ? 'dtmf_retry_loop'
+      : 'structured_single_entry_loop';
+
+    const warnMsg = `Unstrukturiertes Rückwärts-GOTO in Loop umbauen (GOTO ${marker.target || sec.rawName} in Zeile ${marker.lineNumber} -> SECTION ${marker.target || sec.rawName} in Zeile ${targetLine}; Klasse: ${loopClass}).`;
+    if (
+      !warnings.some(
+        (w) => w.code === 'BACKWARD_GOTO_LOOP' && w.lineNumber === marker.lineNumber
+      )
+    ) {
+      warnings.push({
+        code: 'BACKWARD_GOTO_LOOP',
+        severity: 'warning',
+        lineNumber: marker.lineNumber,
+        message: warnMsg,
+      });
+    }
+
+    const structuredLoopStep: MigrationStep = {
+      ...marker,
+      loopClass,
+      hasUnstructuredCycle: false,
+      label:
+        loopClass === 'dtmf_retry_loop'
+          ? `DTMF Retry Loop: ${marker.target || sec.rawName}`
+          : `Loop: ${marker.target || sec.rawName}`,
+      bodySteps: liftedBody,
+      warning: warnMsg,
+      yamlComment: `GENESYS-LOOP (${loopClass}): Rückwärts-GOTO nach "${marker.target || sec.rawName}" (Z.${marker.lineNumber}) mit ${liftedBody.length} echten Body-Statement(s) in strukturierte Architect-Loop gehoben (kein eigenes exitLoop in Archy).`,
+      isTerminal: false,
+    };
+
+    const nextTaskSteps: MigrationStep[] = [structuredLoopStep, ...postLoopSteps];
+    if (!isStepListTerminal(nextTaskSteps) && sIdx + 1 >= rawSections.length) {
+      nextTaskSteps.push({
+        id: nextStepId('disc'),
+        kind: 'disconnect',
+        lineNumber: marker.lineNumber,
+        avayaCommand: 'LOOP_MAX_COUNT_EXIT',
+        label: `Disconnect (Max Loop Count ${structuredLoopStep.maxLoopCount ?? 5})`,
+        target: 'Loop_Exit',
+        sectionHint: sec.rawName,
+        isTerminal: true,
+      });
+    }
+    task.steps = nextTaskSteps;
+  }
+
+  for (let sIdx = 0; sIdx < parsedSectionRecords.length; sIdx += 1) {
+    const task = tasks[sIdx];
+    const { sec, topLevelUnattachedWaits } = parsedSectionRecords[sIdx];
+
     // Prune dead paths after any terminal action in this section
-    steps = pruneDeadPaths(steps, deadPathCounter);
+    let steps = pruneDeadPaths(task.steps, deadPathCounter);
 
     // Protected-Section Fall-Through Guard:
     // NEVER unconditionally fall through into a protected Busy/Error/Abort section (e.g. Section_BESETZT)!
@@ -3623,6 +4782,10 @@ export function buildMigrationFlowGraph(
       }
     }
 
+    const remainingUnattachedWaits = topLevelUnattachedWaits.filter(
+      (wid) => !extractedInQueueWaitIds.has(wid)
+    );
+
     // Ensure every task has at least one valid step
     if (steps.length === 0) {
       const endStep: MigrationStep = {
@@ -3634,23 +4797,15 @@ export function buildMigrationFlowGraph(
         sectionHint: sec.rawName,
         isTerminal: true,
       };
-      if (topLevelUnattachedWaits.length > 0) {
-        attachWaitAnchorsToStep(endStep, topLevelUnattachedWaits);
+      if (remainingUnattachedWaits.length > 0) {
+        attachWaitAnchorsToStep(endStep, remainingUnattachedWaits);
       }
       steps.push(endStep);
-    } else if (topLevelUnattachedWaits.length > 0) {
-      attachWaitAnchorsToStep(steps[steps.length - 1], topLevelUnattachedWaits);
+    } else if (remainingUnattachedWaits.length > 0) {
+      attachWaitAnchorsToStep(steps[steps.length - 1], remainingUnattachedWaits);
     }
 
-    tasks.push({
-      refId: sec.refId,
-      name: sec.refId,
-      kind: sec.isEntry ? 'entry' : 'section',
-      originalTarget: sec.rawName,
-      isProtectedHandler: isProtectedHandlerSectionName(sec.rawName),
-      taskVariables: Array.from(taskVars.values()).sort((a, b) => a.name.localeCompare(b.name)),
-      steps,
-    });
+    task.steps = steps;
   }
 
   // Add Fallback_Error_Task if any error/failure/timeout branch jumps to it
@@ -3757,25 +4912,37 @@ export function buildMigrationFlowGraph(
   };
 
   const cloneInlinedSteps = (list: MigrationStep[], prefix: string): MigrationStep[] =>
-    list.map((st) => ({
-      ...st,
-      id: `${prefix}_${st.id}`,
-      yesSteps: st.yesSteps ? cloneInlinedSteps(st.yesSteps, prefix) : undefined,
-      noSteps: st.noSteps ? cloneInlinedSteps(st.noSteps, prefix) : undefined,
-      openSteps: st.openSteps ? cloneInlinedSteps(st.openSteps, prefix) : undefined,
-      closedSteps: st.closedSteps ? cloneInlinedSteps(st.closedSteps, prefix) : undefined,
-      holidaySteps: st.holidaySteps ? cloneInlinedSteps(st.holidaySteps, prefix) : undefined,
-      successSteps: st.successSteps ? cloneInlinedSteps(st.successSteps, prefix) : undefined,
-      failureSteps: st.failureSteps ? cloneInlinedSteps(st.failureSteps, prefix) : undefined,
-      timeoutSteps: st.timeoutSteps ? cloneInlinedSteps(st.timeoutSteps, prefix) : undefined,
-      foundSteps: st.foundSteps ? cloneInlinedSteps(st.foundSteps, prefix) : undefined,
-      notFoundSteps: st.notFoundSteps ? cloneInlinedSteps(st.notFoundSteps, prefix) : undefined,
-      bodySteps: st.bodySteps ? cloneInlinedSteps(st.bodySteps, prefix) : undefined,
-      defaultSteps: st.defaultSteps ? cloneInlinedSteps(st.defaultSteps, prefix) : undefined,
-      cases: st.cases
-        ? st.cases.map((c) => ({ ...c, steps: cloneInlinedSteps(c.steps, prefix) }))
-        : undefined,
-    }));
+    list.map((st) => {
+      const newId = `${prefix}_${st.id}`;
+      return {
+        ...st,
+        id: newId,
+        ...(st.inQueueSegment
+          ? {
+              inQueueSegment: {
+                ...st.inQueueSegment,
+                sourceQueueStepId: newId,
+                steps: st.inQueueSegment.steps.map(cloneStepShallowTree),
+              },
+            }
+          : {}),
+        yesSteps: st.yesSteps ? cloneInlinedSteps(st.yesSteps, prefix) : undefined,
+        noSteps: st.noSteps ? cloneInlinedSteps(st.noSteps, prefix) : undefined,
+        openSteps: st.openSteps ? cloneInlinedSteps(st.openSteps, prefix) : undefined,
+        closedSteps: st.closedSteps ? cloneInlinedSteps(st.closedSteps, prefix) : undefined,
+        holidaySteps: st.holidaySteps ? cloneInlinedSteps(st.holidaySteps, prefix) : undefined,
+        successSteps: st.successSteps ? cloneInlinedSteps(st.successSteps, prefix) : undefined,
+        failureSteps: st.failureSteps ? cloneInlinedSteps(st.failureSteps, prefix) : undefined,
+        timeoutSteps: st.timeoutSteps ? cloneInlinedSteps(st.timeoutSteps, prefix) : undefined,
+        foundSteps: st.foundSteps ? cloneInlinedSteps(st.foundSteps, prefix) : undefined,
+        notFoundSteps: st.notFoundSteps ? cloneInlinedSteps(st.notFoundSteps, prefix) : undefined,
+        bodySteps: st.bodySteps ? cloneInlinedSteps(st.bodySteps, prefix) : undefined,
+        defaultSteps: st.defaultSteps ? cloneInlinedSteps(st.defaultSteps, prefix) : undefined,
+        cases: st.cases
+          ? st.cases.map((c) => ({ ...c, steps: cloneInlinedSteps(c.steps, prefix) }))
+          : undefined,
+      };
+    });
 
   // Iteratively & transitively inline single-use non-cyclic Avaya SECTION tasks directly into caller branches
   for (let pass = 0; pass < 6; pass += 1) {
@@ -3874,6 +5041,67 @@ export function buildMigrationFlowGraph(
     }
   }
 
+  // Detect any surviving cross-section jumpToReusableTask cycle (A -> B -> A) and mark as unstructured_cycle (GEN-11)
+  const postInlineByRef = new Map<string, MigrationTaskGraph>(tasks.map((t) => [t.refId, t]));
+  const markCrossTaskJumpCycles = (list: MigrationStep[], hostTask: MigrationTaskGraph) => {
+    for (const st of list) {
+      if (
+        st.kind === 'jumpToReusableTask' &&
+        st.targetTaskRefId &&
+        st.targetTaskRefId !== 'Fallback_Error_Task' &&
+        hasCycleToSelf(st.targetTaskRefId, postInlineByRef)
+      ) {
+        st.loopClass = 'unstructured_cycle';
+        st.hasUnstructuredCycle = true;
+        const cycleMsg = `Unstrukturierter Task-/Section-Zyklus (UNSTRUCTURED_GOTO_CYCLE) über "${st.target || st.targetTaskRefId}" in Task "${hostTask.originalTarget || hostTask.refId}" (Zeile ${st.lineNumber}): Zyklische jumpToReusableTask-Kette kann nicht automatisch als strukturierte Loop aufgelöst werden.`;
+        if (
+          !warnings.some(
+            (w) =>
+              w.code === 'UNSTRUCTURED_GOTO_CYCLE' &&
+              w.lineNumber === st.lineNumber
+          )
+        ) {
+          warnings.push({
+            code: 'UNSTRUCTURED_GOTO_CYCLE',
+            severity: 'blocker',
+            lineNumber: st.lineNumber,
+            message: cycleMsg,
+          });
+        }
+        appendFinding(st, {
+          severity: 'ERROR',
+          code: 'UNSTRUCTURED_GOTO_CYCLE',
+          message: cycleMsg,
+        });
+        appendAnnotation(
+          st,
+          'UNSTRUCTURED_GOTO_CYCLE',
+          'OFFENE MIGRATIONSFRAGE',
+          [cycleMsg],
+          ctx.compatibilityStubMode ? 'stub' : 'strict'
+        );
+        appendComment(st, `OFFENE MIGRATIONSFRAGE: ${cycleMsg}`);
+      }
+      if (st.yesSteps) markCrossTaskJumpCycles(st.yesSteps, hostTask);
+      if (st.noSteps) markCrossTaskJumpCycles(st.noSteps, hostTask);
+      if (st.openSteps) markCrossTaskJumpCycles(st.openSteps, hostTask);
+      if (st.closedSteps) markCrossTaskJumpCycles(st.closedSteps, hostTask);
+      if (st.holidaySteps) markCrossTaskJumpCycles(st.holidaySteps, hostTask);
+      if (st.successSteps) markCrossTaskJumpCycles(st.successSteps, hostTask);
+      if (st.failureSteps) markCrossTaskJumpCycles(st.failureSteps, hostTask);
+      if (st.timeoutSteps) markCrossTaskJumpCycles(st.timeoutSteps, hostTask);
+      if (st.foundSteps) markCrossTaskJumpCycles(st.foundSteps, hostTask);
+      if (st.notFoundSteps) markCrossTaskJumpCycles(st.notFoundSteps, hostTask);
+      if (st.bodySteps) markCrossTaskJumpCycles(st.bodySteps, hostTask);
+      if (st.defaultSteps) markCrossTaskJumpCycles(st.defaultSteps, hostTask);
+      if (st.cases) st.cases.forEach((c) => markCrossTaskJumpCycles(c.steps, hostTask));
+    }
+  };
+  for (const t of tasks) {
+    if (t.kind === 'fallback') continue;
+    markCrossTaskJumpCycles(t.steps, t);
+  }
+
   // BFS reachability GC from entry task: drop unreachable orphan section tasks & mutually-referencing dead islands
   const rootEntryRefId = tasks.find((t) => t.kind === 'entry')?.refId || tasks[0]?.refId || 'Main_Task';
   const reachableSectionRefs = new Set<string>([rootEntryRefId]);
@@ -3916,11 +5144,13 @@ export function buildMigrationFlowGraph(
   for (let i = tasks.length - 1; i >= 0; i -= 1) {
     const t = tasks[i];
     if ((t.kind === 'section' || t.kind === 'fallback') && !reachableSectionRefs.has(t.refId)) {
-      prunedUnreachableTasks.push({
-        refId: t.refId,
-        originalTarget: t.originalTarget || t.name,
-        reason: 'Nicht von Main_Task aus erreichbar nach Section-Inlining und Dead-Path-Bereinigung',
-      });
+      if (!inQueueConsumedSectionRefs.has(t.refId)) {
+        prunedUnreachableTasks.push({
+          refId: t.refId,
+          originalTarget: t.originalTarget || t.name,
+          reason: 'Nicht von Main_Task aus erreichbar nach Section-Inlining und Dead-Path-Bereinigung',
+        });
+      }
       tasks.splice(i, 1);
     }
   }
@@ -3954,64 +5184,6 @@ export function buildMigrationFlowGraph(
   const replacedHolidaySubflows: string[] = [];
   const supersededHolidayVars = new Set<string>();
   const internalSectionRefIds = new Set<string>(tasks.map((t) => t.refId));
-
-  const appendComment = (target: MigrationStep, line: string) => {
-    const clean = line.trim();
-    if (!clean) return;
-    const existing = (target.yamlComment || '')
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!existing.includes(clean)) {
-      existing.push(clean);
-      target.yamlComment = existing.join('\n');
-    }
-  };
-
-  const appendAnnotation = (
-    target: MigrationStep,
-    findingCode: StepProvenanceFinding['code'],
-    prefix: StepMigrationAnnotation['prefix'],
-    lines: string[],
-    mode: 'strict' | 'stub' | 'resolved'
-  ) => {
-    const cleaned = lines.map((l) => l.trim()).filter(Boolean);
-    if (cleaned.length === 0) return;
-    target.migrationAnnotations = target.migrationAnnotations || [];
-    const dup = target.migrationAnnotations.some(
-      (a) =>
-        a.findingCode === findingCode &&
-        a.prefix === prefix &&
-        a.lines.join('\n') === cleaned.join('\n')
-    );
-    if (!dup) {
-      target.migrationAnnotations.push({ findingCode, prefix, lines: cleaned, mode });
-    }
-  };
-
-  const appendFinding = (target: MigrationStep, finding: StepProvenanceFinding) => {
-    if (!target.provenanceFinding) {
-      target.provenanceFinding = finding;
-      return;
-    }
-    if (
-      target.provenanceFinding.code === finding.code &&
-      target.provenanceFinding.variableName === finding.variableName &&
-      target.provenanceFinding.message === finding.message
-    ) {
-      return;
-    }
-    target.additionalFindings = target.additionalFindings || [];
-    const exists = target.additionalFindings.some(
-      (f) =>
-        f.code === finding.code &&
-        f.variableName === finding.variableName &&
-        f.message === finding.message
-    );
-    if (!exists) {
-      target.additionalFindings.push(finding);
-    }
-  };
 
   const ensureProvenanceOnList = (
     steps: MigrationStep[],
@@ -4813,6 +5985,547 @@ export function buildMigrationFlowGraph(
     });
   }
 
+  // ============================================================================
+  // GEN-12: Pre-/Post-Queue Priority-Propagation & PriorityMappingPolicy-Prüfung
+  //   - Propagiert Pre-Queue setPriority über Zweige (decision, switch, schedule,
+  //     collectInput, dataAction, loop) und über Section-/Task-Grenzen hinweg an
+  //     nachgelagerte transferToAcd-Schritte.
+  //   - Markiert durch transferToAcd konsumierte Pre-Queue-Schritte als
+  //     priorityScope = 'pre_queue_consumed', damit sie nicht doppelt im
+  //     In-Queue-Begleitflow (*_InQueue.yaml) emittiert werden.
+  //   - Erzeugt im Default-Modus ('raw_with_mandatory_review') das Review-Finding
+  //     PRIORITY_SCALE_REVIEW inkl. synchronem YAML-Kommentar; dokumentiert im
+  //     Modus 'inverted_linear' die deterministische Skalen-Invertierung.
+  // ============================================================================
+  const activePriorityPolicy: PriorityMappingPolicy = {
+    mode: ctx.priorityMappingPolicy?.mode || DEFAULT_PRIORITY_MAPPING_POLICY.mode,
+    avayaScaleMax:
+      ctx.priorityMappingPolicy?.avayaScaleMax ?? DEFAULT_PRIORITY_MAPPING_POLICY.avayaScaleMax,
+    genesysScaleMax:
+      ctx.priorityMappingPolicy?.genesysScaleMax ?? DEFAULT_PRIORITY_MAPPING_POLICY.genesysScaleMax,
+  };
+
+  interface PropagatedPriorityState {
+    mappedValue: number;
+    rawValue: number;
+    mode: PriorityMappingMode;
+    sourceSteps: MigrationStep[];
+  }
+
+  const annotatedPriorityStepIds = new Set<string>();
+  const annotatePriorityStep = (step: MigrationStep, rawVal: number, mappedVal: number) => {
+    if (annotatedPriorityStepIds.has(step.id)) return;
+    annotatedPriorityStepIds.add(step.id);
+
+    if (activePriorityPolicy.mode === 'inverted_linear') {
+      const note = `PRIORITAETS-MAPPING (inverted_linear, Avaya 1..${activePriorityPolicy.avayaScaleMax} -> Genesys ${activePriorityPolicy.genesysScaleMax}..1): Avaya Prioritaet ${rawVal} deterministisch auf Genesys Prioritaet ${mappedVal} invertiert.`;
+      appendComment(step, note);
+      return;
+    }
+
+    const reviewMsg = `Prioritäts-Skala prüfen (PRIORITY_SCALE_REVIEW, Zeile ${step.lineNumber}): Avaya-Priorität ${rawVal} wurde im Modus "raw_with_mandatory_review" unverändert übernommen (Genesys ${mappedVal}). In Avaya ist 1 die höchste Priorität, in Genesys Cloud bedeutet ein höherer Wert eine höhere Priorität.`;
+    if (
+      !warnings.some(
+        (w) =>
+          w.code === 'PRIORITY_SCALE_REVIEW' &&
+          w.lineNumber === step.lineNumber &&
+          w.message === reviewMsg
+      )
+    ) {
+      warnings.push({
+        code: 'PRIORITY_SCALE_REVIEW',
+        severity: 'warning',
+        lineNumber: step.lineNumber,
+        message: reviewMsg,
+      });
+    }
+    appendFinding(step, {
+      severity: 'WARN',
+      code: 'PRIORITY_SCALE_REVIEW',
+      message: reviewMsg,
+    });
+    appendAnnotation(
+      step,
+      'PRIORITY_SCALE_REVIEW',
+      'OFFENE MIGRATIONSFRAGE',
+      [reviewMsg],
+      compatibilityStubMode ? 'stub' : 'strict'
+    );
+    appendComment(step, `OFFENE MIGRATIONSFRAGE: ${reviewMsg}`);
+  };
+
+  const survivingTaskByRef = new Map<string, MigrationTaskGraph>(
+    tasks.map((t) => [t.refId, t])
+  );
+  const taskEntryPriorityByRef = new Map<string, PropagatedPriorityState>();
+
+  const propagatePriorityInList = (
+    list: MigrationStep[],
+    incoming: PropagatedPriorityState | undefined,
+    visitedTaskChain: Set<string>
+  ): PropagatedPriorityState | undefined => {
+    let current = incoming;
+
+    const mergeBranchStates = (
+      states: Array<{ steps: MigrationStep[]; state: PropagatedPriorityState | undefined }>
+    ): PropagatedPriorityState | undefined => {
+      const nonTerminalStates = states
+        .filter((b) => !isStepListTerminal(b.steps) && b.state !== undefined)
+        .map((b) => b.state!);
+      if (nonTerminalStates.length > 0) {
+        const primary = nonTerminalStates[0];
+        const combinedSources: MigrationStep[] = [];
+        const seenIds = new Set<string>();
+        for (const stState of nonTerminalStates) {
+          for (const src of stState.sourceSteps) {
+            if (!seenIds.has(src.id)) {
+              seenIds.add(src.id);
+              combinedSources.push(src);
+            }
+          }
+        }
+        return {
+          ...primary,
+          sourceSteps: combinedSources,
+        };
+      }
+      const anyDefined = states.find((b) => b.state !== undefined)?.state;
+      return anyDefined ?? current;
+    };
+
+    for (const st of list) {
+      if (st.kind === 'setPriority') {
+        const rawVal =
+          st.originalPriorityValue ??
+          (Number.isFinite(st.priorityValue) ? Math.round(st.priorityValue!) : 50);
+        const mapped = mapAvayaPriorityToGenesys(rawVal, activePriorityPolicy);
+        st.priorityValue = mapped.mappedPriorityValue;
+        st.originalPriorityValue = mapped.rawPriorityValue;
+        st.priorityMappingMode = mapped.mode;
+        st.label = `Set Priority: ${mapped.mappedPriorityValue}`;
+        st.target = String(mapped.mappedPriorityValue);
+        if (!st.priorityScope) {
+          st.priorityScope = 'pre_queue_unconsumed';
+        }
+        annotatePriorityStep(st, mapped.rawPriorityValue, mapped.mappedPriorityValue);
+        current = {
+          mappedValue: mapped.mappedPriorityValue,
+          rawValue: mapped.rawPriorityValue,
+          mode: mapped.mode,
+          sourceSteps: [...(current?.sourceSteps || []), st],
+        };
+        continue;
+      }
+
+      if (st.kind === 'transferToAcd') {
+        if (st.priorityValue !== undefined) {
+          const rawInline = st.originalPriorityValue ?? st.priorityValue;
+          const mappedInline = mapAvayaPriorityToGenesys(rawInline, activePriorityPolicy);
+          st.priorityValue = mappedInline.mappedPriorityValue;
+          st.originalPriorityValue = mappedInline.rawPriorityValue;
+          st.priorityMappingMode = mappedInline.mode;
+          if (current) {
+            current.sourceSteps.forEach((src) => {
+              src.priorityScope = 'pre_queue_consumed';
+            });
+          }
+          annotatePriorityStep(
+            st,
+            mappedInline.rawPriorityValue,
+            mappedInline.mappedPriorityValue
+          );
+        } else if (current) {
+          st.priorityValue = current.mappedValue;
+          st.originalPriorityValue = current.rawValue;
+          st.priorityMappingMode = current.mode;
+          current.sourceSteps.forEach((src) => {
+            src.priorityScope = 'pre_queue_consumed';
+          });
+          annotatePriorityStep(st, current.rawValue, current.mappedValue);
+        }
+        continue;
+      }
+
+      if (
+        (st.kind === 'jumpToReusableTask' || st.kind === 'callTask') &&
+        st.targetTaskRefId &&
+        current &&
+        survivingTaskByRef.has(st.targetTaskRefId) &&
+        !visitedTaskChain.has(st.targetTaskRefId)
+      ) {
+        taskEntryPriorityByRef.set(st.targetTaskRefId, current);
+        const targetTask = survivingTaskByRef.get(st.targetTaskRefId)!;
+        const nextChain = new Set(visitedTaskChain);
+        nextChain.add(st.targetTaskRefId);
+        const calleeOut = propagatePriorityInList(targetTask.steps, current, nextChain);
+        if (st.kind === 'callTask' && calleeOut) {
+          current = calleeOut;
+        }
+      }
+
+      if (st.kind === 'decision') {
+        const yesSteps = st.yesSteps || [];
+        const noSteps = st.noSteps || [];
+        const yesState = propagatePriorityInList(yesSteps, current, visitedTaskChain);
+        const noState = propagatePriorityInList(noSteps, current, visitedTaskChain);
+        current = mergeBranchStates([
+          { steps: yesSteps, state: yesState },
+          { steps: noSteps, state: noState },
+        ]);
+      } else if (st.kind === 'switch') {
+        const branchList: Array<{
+          steps: MigrationStep[];
+          state: PropagatedPriorityState | undefined;
+        }> = [];
+        for (const c of st.cases || []) {
+          branchList.push({
+            steps: c.steps,
+            state: propagatePriorityInList(c.steps, current, visitedTaskChain),
+          });
+        }
+        const defSteps = st.defaultSteps || [];
+        branchList.push({
+          steps: defSteps,
+          state: propagatePriorityInList(defSteps, current, visitedTaskChain),
+        });
+        current = mergeBranchStates(branchList);
+      } else if (st.kind === 'evaluateScheduleGroup') {
+        const openSteps = st.openSteps || [];
+        const closedSteps = st.closedSteps || [];
+        const holidaySteps = st.holidaySteps || [];
+        const openState = propagatePriorityInList(openSteps, current, visitedTaskChain);
+        const closedState = propagatePriorityInList(closedSteps, current, visitedTaskChain);
+        const holState = propagatePriorityInList(holidaySteps, current, visitedTaskChain);
+        current = mergeBranchStates([
+          { steps: openSteps, state: openState },
+          { steps: closedSteps, state: closedState },
+          { steps: holidaySteps, state: holState },
+        ]);
+      } else if (st.kind === 'collectInput') {
+        const succSteps = st.successSteps || [];
+        const failSteps = st.failureSteps || [];
+        const succState = propagatePriorityInList(succSteps, current, visitedTaskChain);
+        const failState = propagatePriorityInList(failSteps, current, visitedTaskChain);
+        current = mergeBranchStates([
+          { steps: succSteps, state: succState },
+          { steps: failSteps, state: failState },
+        ]);
+      } else if (st.kind === 'callDataAction') {
+        const succSteps = st.successSteps || [];
+        const failSteps = st.failureSteps || [];
+        const toSteps = st.timeoutSteps || [];
+        const succState = propagatePriorityInList(succSteps, current, visitedTaskChain);
+        const failState = propagatePriorityInList(failSteps, current, visitedTaskChain);
+        const toState = propagatePriorityInList(toSteps, current, visitedTaskChain);
+        current = mergeBranchStates([
+          { steps: succSteps, state: succState },
+          { steps: failSteps, state: failState },
+          { steps: toSteps, state: toState },
+        ]);
+      } else if (st.kind === 'callDataTableLookup') {
+        const foundSteps = st.foundSteps || [];
+        const notFoundSteps = st.notFoundSteps || [];
+        const foundState = propagatePriorityInList(foundSteps, current, visitedTaskChain);
+        const notFoundState = propagatePriorityInList(notFoundSteps, current, visitedTaskChain);
+        current = mergeBranchStates([
+          { steps: foundSteps, state: foundState },
+          { steps: notFoundSteps, state: notFoundState },
+        ]);
+      } else if (st.kind === 'loop' && st.bodySteps && st.bodySteps.length > 0) {
+        current = propagatePriorityInList(st.bodySteps, current, visitedTaskChain) ?? current;
+      }
+    }
+
+    return current;
+  };
+
+  for (const t of tasks) {
+    if (t.kind === 'fallback') continue;
+    const seedState = taskEntryPriorityByRef.get(t.refId);
+    propagatePriorityInList(t.steps, seedState, new Set([t.refId]));
+  }
+
+  // Also apply PriorityMappingPolicy & PRIORITY_SCALE_REVIEW to post-queue setPriority inside extractedInQueueSegments
+  for (const seg of extractedInQueueSegments) {
+    for (const st of seg.steps) {
+      if (st.kind === 'setPriority') {
+        const rawVal =
+          st.originalPriorityValue ??
+          (Number.isFinite(st.priorityValue) ? Math.round(st.priorityValue!) : 50);
+        const mapped = mapAvayaPriorityToGenesys(rawVal, activePriorityPolicy);
+        st.priorityValue = mapped.mappedPriorityValue;
+        st.originalPriorityValue = mapped.rawPriorityValue;
+        st.priorityMappingMode = mapped.mode;
+        st.priorityScope = 'post_queue_inqueue';
+        st.label = `Set Priority: ${mapped.mappedPriorityValue}`;
+        st.target = String(mapped.mappedPriorityValue);
+        annotatePriorityStep(st, mapped.rawPriorityValue, mapped.mappedPriorityValue);
+      }
+    }
+  }
+
+  // ============================================================================
+  // GEN-01: Integration/FlixCheck-Risiken durchreichen & Secrets graphweit redigieren
+  // ============================================================================
+  const integrationFindings: NonNullable<MigrationGraphDiagnostics['integrationFindings']> = [];
+  const emittedWarningCodes = new Set(warnings.map((w) => w.code));
+
+  const flixcheckDaSteps: MigrationStep[] = [];
+  const allDaSteps: MigrationStep[] = [];
+  const secretUpdateSteps: MigrationStep[] = [];
+  let firstSurvivingStep: MigrationStep | undefined;
+
+  const collectRiskAnchorSteps = (list: MigrationStep[]) => {
+    for (const st of list) {
+      if (!firstSurvivingStep) firstSurvivingStep = st;
+      if (st.kind === 'callDataAction') {
+        allDaSteps.push(st);
+        if (st.dataActionCategory === 'FlixCheck_API') {
+          flixcheckDaSteps.push(st);
+        }
+      } else if (
+        st.kind === 'updateData' &&
+        st.variableName &&
+        integrationRisks.secretAssignments.some(
+          (sa) => sa.varName.toLowerCase() === st.variableName!.toLowerCase()
+        )
+      ) {
+        secretUpdateSteps.push(st);
+      }
+      if (st.yesSteps) collectRiskAnchorSteps(st.yesSteps);
+      if (st.noSteps) collectRiskAnchorSteps(st.noSteps);
+      if (st.openSteps) collectRiskAnchorSteps(st.openSteps);
+      if (st.closedSteps) collectRiskAnchorSteps(st.closedSteps);
+      if (st.holidaySteps) collectRiskAnchorSteps(st.holidaySteps);
+      if (st.successSteps) collectRiskAnchorSteps(st.successSteps);
+      if (st.failureSteps) collectRiskAnchorSteps(st.failureSteps);
+      if (st.timeoutSteps) collectRiskAnchorSteps(st.timeoutSteps);
+      if (st.foundSteps) collectRiskAnchorSteps(st.foundSteps);
+      if (st.notFoundSteps) collectRiskAnchorSteps(st.notFoundSteps);
+      if (st.bodySteps) collectRiskAnchorSteps(st.bodySteps);
+      if (st.defaultSteps) collectRiskAnchorSteps(st.defaultSteps);
+      if (st.cases) st.cases.forEach((c) => collectRiskAnchorSteps(c.steps));
+    }
+  };
+  for (const t of tasks) {
+    if (t.kind === 'fallback') continue;
+    collectRiskAnchorSteps(t.steps);
+  }
+
+  const pushIntegrationRisk = (params: {
+    code: StepProvenanceFinding['code'] & MigrationGraphWarning['code'];
+    severity: 'WARN' | 'ERROR';
+    message: string;
+    prefix: StepMigrationAnnotation['prefix'];
+    yamlCommentLines: string[];
+    anchorStep?: MigrationStep;
+    variableName?: string;
+    lineNumber?: number;
+  }) => {
+    const mode: 'strict' | 'stub' = compatibilityStubMode ? 'stub' : 'strict';
+    if (!emittedWarningCodes.has(params.code)) {
+      emittedWarningCodes.add(params.code);
+      warnings.push({
+        code: params.code,
+        severity: params.severity === 'ERROR' ? 'blocker' : 'warning',
+        message: params.message,
+        ...(params.lineNumber ? { lineNumber: params.lineNumber } : {}),
+      });
+    }
+    integrationFindings.push({
+      severity: params.severity,
+      code: params.code,
+      message: params.message,
+      ...(params.variableName ? { variableName: params.variableName } : {}),
+      ...(params.lineNumber ? { lineNumber: params.lineNumber } : {}),
+    });
+    if (params.anchorStep) {
+      appendFinding(params.anchorStep, {
+        severity: params.severity,
+        code: params.code,
+        message: params.message,
+        ...(params.variableName ? { variableName: params.variableName } : {}),
+      });
+      appendAnnotation(
+        params.anchorStep,
+        params.code,
+        params.prefix,
+        params.yamlCommentLines,
+        mode
+      );
+      appendComment(params.anchorStep, `${params.prefix}: ${params.yamlCommentLines.join(' ')}`);
+    }
+  };
+
+  if (integrationRisks.hasHardcodedSecret) {
+    const firstSecret = integrationRisks.secretAssignments[0];
+    const secretVarsText = Array.from(
+      new Set(integrationRisks.secretAssignments.map((s) => s.varName))
+    )
+      .slice(0, 4)
+      .join(', ');
+    const anchor = secretUpdateSteps[0] || flixcheckDaSteps[0] || allDaSteps[0] || firstSurvivingStep;
+    pushIntegrationRisk({
+      code: 'FLIXCHECK_HARDCODED_SECRET',
+      severity: 'ERROR',
+      message: `Potenzielles Klartext-Secret${secretVarsText ? ` (${secretVarsText})` : ''} im Avaya-Skript erkannt und automatisch redigiert. API-Keys/Tokens in Genesys Cloud ausschließlich über Integration Credentials hinterlegen.`,
+      prefix: 'SICHERHEITSHINWEIS',
+      yamlCommentLines: [
+        'Hardcoded API secret redacted from Avaya script; configure credentials in Genesys Cloud Integration Credentials instead of flow variables.',
+      ],
+      anchorStep: anchor,
+      variableName: firstSecret?.varName,
+      lineNumber: firstSecret?.lineNumber || anchor?.lineNumber,
+    });
+  }
+
+  if (integrationRisks.hasDeprecatedV1) {
+    const anchor = flixcheckDaSteps[0] || allDaSteps[0] || firstSurvivingStep;
+    const epList = integrationRisks.deprecatedEndpoints.join(', ') || '/api/v1/';
+    pushIntegrationRisk({
+      code: 'FLIXCHECK_API_V1_DEPRECATED',
+      severity: 'WARN',
+      message: `Veraltete FlixCheck-API v1 (${epList}) erkannt: Legacy-Routen sind nur bis ${FLIXCHECK_OFFLINE_SPEC.legacyDeprecationDate} unterstützt — Migration auf FlixCheck API v7 (/user/v7/...) vorsehen.`,
+      prefix: 'INTEGRATIONSHINWEIS',
+      yamlCommentLines: [
+        'Deprecated FlixCheck API v1 endpoint detected (EOL 2026-12-31); migrate Data Action contract to FlixCheck API v7 before cutover.',
+      ],
+      anchorStep: anchor,
+      lineNumber: anchor?.lineNumber,
+    });
+  }
+
+  if (integrationRisks.hasMissingResponseHandler) {
+    const anchor = flixcheckDaSteps[0] || allDaSteps[0] || firstSurvivingStep;
+    pushIntegrationRisk({
+      code: 'INTEGRATION_NO_RESPONSE_HANDLER',
+      severity: 'WARN',
+      message:
+        'Synchroner externer API-Aufruf (SEND REQUEST/HOST) ohne erkennbares GET RESPONSE / READVAR oder Statusprüfung im Avaya-Skript: Rückgabewerte und Erfolgs-/Fehlerpfad im Genesys Data Action prüfen.',
+      prefix: 'INTEGRATIONSHINWEIS',
+      yamlCommentLines: [
+        'Synchronous external API call has no explicit response handler in Avaya source; verify Data Action successOutputs and downstream status checks.',
+      ],
+      anchorStep: anchor,
+      lineNumber: anchor?.lineNumber,
+    });
+  }
+
+  if (integrationRisks.hasMissingErrorFallback) {
+    const anchor = flixcheckDaSteps[0] || allDaSteps[0] || firstSurvivingStep;
+    pushIntegrationRisk({
+      code: 'INTEGRATION_NO_ERROR_FALLBACK',
+      severity: 'WARN',
+      message:
+        'Externer API-Aufruf ohne expliziten Fehler-/Timeout-Fallback im Avaya-Skript: Generierten Fallback_Error_Task als Genesys failure/timeout-Pfad fachlich abnehmen.',
+      prefix: 'INTEGRATIONSHINWEIS',
+      yamlCommentLines: [
+        'External API call lacks an explicit error/timeout fallback in Avaya source; verify generated failure and timeout Fallback_Error_Task handling.',
+      ],
+      anchorStep: anchor,
+      lineNumber: anchor?.lineNumber,
+    });
+  }
+
+  if (integrationRisks.hasMissingContractFields) {
+    const anchor = flixcheckDaSteps[0] || allDaSteps[0] || firstSurvivingStep;
+    const fieldsList = integrationRisks.missingContractFields.join(', ');
+    pushIntegrationRisk({
+      code: 'FLIXCHECK_MISSING_CONTRACT_FIELDS',
+      severity: 'WARN',
+      message: `FlixCheck-Vertrag im Avaya-Skript unvollständig (${fieldsList} nicht direkt auslesbar): Prüfen, ob Template-ID und Versandkanal im HDX-Provider hinterlegt sind oder im Genesys Data Action ergänzt werden müssen.`,
+      prefix: 'INTEGRATIONSHINWEIS',
+      yamlCommentLines: [
+        `FlixCheck contract fields missing in Avaya source (${fieldsList}); verify templateId and channel in Genesys Data Action inputs.`,
+      ],
+      anchorStep: anchor,
+      lineNumber: anchor?.lineNumber,
+    });
+  }
+
+  // Final defensive secret redaction sweep across all variables, steps, and warnings
+  const sanitizeVarDecl = (v: MigrationVariableDecl) => {
+    if (typeof v.initialValue === 'string') {
+      v.initialValue = isHardcodedApiSecretAssignment(v.name, v.initialValue)
+        ? '***redacted***'
+        : redactGraphStr(v.initialValue);
+    }
+  };
+  for (const fv of registry.flowVars.values()) {
+    sanitizeVarDecl(fv);
+  }
+  const sanitizeStepTree = (list: MigrationStep[]) => {
+    for (const st of list) {
+      if (st.label) st.label = redactGraphStr(st.label);
+      if (st.target) st.target = redactGraphStr(st.target);
+      if (st.originalTransferTarget) st.originalTransferTarget = redactGraphStr(st.originalTransferTarget);
+      if (st.ttsText) st.ttsText = redactGraphStr(st.ttsText);
+      if (st.rawCondition) st.rawCondition = redactGraphStr(st.rawCondition);
+      if (st.expression) st.expression = redactGraphStr(st.expression);
+      if (st.expressionValue) st.expressionValue = redactGraphStr(st.expressionValue);
+      if (typeof st.literalValue === 'string') {
+        st.literalValue =
+          st.variableName && isHardcodedApiSecretAssignment(st.variableName, st.literalValue)
+            ? '***redacted***'
+            : redactGraphStr(st.literalValue);
+      }
+      if (st.yamlComment) st.yamlComment = redactGraphStr(st.yamlComment);
+      if (st.warning) st.warning = redactGraphStr(st.warning);
+      if (st.dataActionInputs) {
+        st.dataActionInputs = st.dataActionInputs.map((inp) => ({
+          name: redactGraphStr(inp.name),
+          expr: redactGraphStr(inp.expr),
+        }));
+      }
+      if (st.migrationAnnotations) {
+        st.migrationAnnotations = st.migrationAnnotations.map((ann) => ({
+          ...ann,
+          lines: ann.lines.map((l) => redactGraphStr(l)),
+        }));
+      }
+      if (st.provenanceFinding) {
+        st.provenanceFinding = {
+          ...st.provenanceFinding,
+          message: redactGraphStr(st.provenanceFinding.message),
+        };
+      }
+      if (st.additionalFindings) {
+        st.additionalFindings = st.additionalFindings.map((f) => ({
+          ...f,
+          message: redactGraphStr(f.message),
+        }));
+      }
+      if (st.inQueueSegment) {
+        if (st.inQueueSegment.reviewReason) {
+          st.inQueueSegment.reviewReason = redactGraphStr(st.inQueueSegment.reviewReason);
+        }
+        sanitizeStepTree(st.inQueueSegment.steps);
+      }
+      if (st.yesSteps) sanitizeStepTree(st.yesSteps);
+      if (st.noSteps) sanitizeStepTree(st.noSteps);
+      if (st.openSteps) sanitizeStepTree(st.openSteps);
+      if (st.closedSteps) sanitizeStepTree(st.closedSteps);
+      if (st.holidaySteps) sanitizeStepTree(st.holidaySteps);
+      if (st.successSteps) sanitizeStepTree(st.successSteps);
+      if (st.failureSteps) sanitizeStepTree(st.failureSteps);
+      if (st.timeoutSteps) sanitizeStepTree(st.timeoutSteps);
+      if (st.foundSteps) sanitizeStepTree(st.foundSteps);
+      if (st.notFoundSteps) sanitizeStepTree(st.notFoundSteps);
+      if (st.bodySteps) sanitizeStepTree(st.bodySteps);
+      if (st.defaultSteps) sanitizeStepTree(st.defaultSteps);
+      if (st.cases) st.cases.forEach((c) => sanitizeStepTree(c.steps));
+    }
+  };
+  for (const t of tasks) {
+    for (const tv of t.taskVariables) {
+      sanitizeVarDecl(tv);
+    }
+    sanitizeStepTree(t.steps);
+  }
+  for (const w of warnings) {
+    w.message = redactGraphStr(w.message);
+  }
+
   // Count terminal and branch nodes across the finalized graph
   let terminalNodeCount = 0;
   let branchNodeCount = 0;
@@ -4877,6 +6590,25 @@ export function buildMigrationFlowGraph(
       replacedHolidaySubflows,
       prunedUnreachableTasks,
       sourceWaitStatements,
+      priorityMappingPolicy: activePriorityPolicy,
+      defaultLanguage: activeDefaultLanguage,
+      supportedLanguages: Array.from(detectedSupportedLanguages),
+      defaultCountryCallingCode: activeCountryCallingCode,
+      ...(activeTargetDivision ? { targetDivision: activeTargetDivision } : {}),
+      audioBindingMode: activeAudioBindingMode,
+      ...(ctx.targetClassificationOverrides
+        ? { targetClassificationOverrides: { ...ctx.targetClassificationOverrides } }
+        : {}),
+      ...(extractedInQueueSegments.length > 0 ? { inQueueSegments: extractedInQueueSegments } : {}),
+      ...(integrationRisks.hasExternalApi || integrationRisks.hasHardcodedSecret
+        ? {
+            integrationRisks: {
+              ...integrationRisks,
+              secretValues: [...integrationRisks.secretValues],
+            },
+          }
+        : {}),
+      ...(integrationFindings.length > 0 ? { integrationFindings } : {}),
     },
   };
 

@@ -8,15 +8,22 @@ import { ScriptModule } from '../types/mermaidStudio';
 import { FolderAutoResolveSummary } from './callflowFileImporter';
 import {
   INVENTORY_SCHEMA_VERSION,
+  buildInventoryProvisioningExport,
   buildWorkspaceInventory,
   exportInventoryCsv,
   exportInventoryJson,
+  exportInventoryProvisioningZipBlob,
   exportInventoryXlsxUint8Array,
+  exportUatAndReportingZipBlob,
   filterWorkspaceInventoryBundle,
   getEmbeddedInventoryAndGenesysZipRuntimeJs,
 } from './inventoryExporter';
 import { getEmbeddedOpeningHoursExportRuntimeJs } from './openingHoursExporter';
 import { generateInteractiveCallflowHtmlParts, parseCallflowGraph } from './callflowEngine';
+import {
+  buildGenesysAdminPrerequisitesExport,
+  translateAvayaWorkspaceToGenesys,
+} from './genesysMigrationAnalyzer';
 
 function makeModule(scriptNumber: string, rawText: string, fileName?: string): ScriptModule {
   const parsed = parseCallflowTextWithFallback(`=== ${scriptNumber} ===\n${rawText}`);
@@ -474,4 +481,373 @@ SECTION Shared_Flow
     expect(html).toContain('data-iview="issues"');
     expect(html).toContain('sel-inv-csv-mode');
   });
+
+  it('GEN-08: Studio/HTML CSV+XLSX expose In-Queue status and offline HTML ZIP aligns admin-prerequisites.json and 10-column README', async () => {
+    const queueMod = makeModule(
+      'QueueParity',
+      `
+SECTION Start
+  GIVE MUSIC Hold_DE
+  WAIT 15
+  QUEUE TO SKILLSET Sales_Queue
+`
+    );
+    const ws = buildScriptWorkspace([queueMod]);
+    const tr = translateAvayaWorkspaceToGenesys(ws);
+    const script = tr.scripts[0];
+    const prereq = buildGenesysAdminPrerequisitesExport(tr);
+    const bundle = buildWorkspaceInventory(ws, { genesysTranslation: tr });
+
+    // Studio CSV genesys mode includes In-Queue filename and validation status
+    const csvGenesys = exportInventoryCsv(bundle, { mode: 'genesys' });
+    expect(csvGenesys).toContain(script.inQueueArchyFilename!);
+    expect(csvGenesys).toContain('In-Queue: Valide');
+
+    // Studio XLSX sheet 12 includes In-Queue filename and validation status
+    const xlsxBytes = exportInventoryXlsxUint8Array(bundle);
+    const xlsxZip = await JSZip.loadAsync(xlsxBytes);
+    const sheet12Xml = await xlsxZip.file('xl/worksheets/sheet12.xml')!.async('string');
+    expect(sheet12Xml).toContain(script.inQueueArchyFilename!);
+    expect(sheet12Xml).toContain('In-Queue: Valide');
+
+    // Execute embedded offline runtime in isolation to verify offline XLSX & HTML ZIP parity
+    const combinedRuntime = `
+      let capturedZipBytes = null;
+      const Blob = function(parts) {
+        if (parts && parts[0] instanceof Uint8Array) capturedZipBytes = parts[0];
+        this.parts = parts;
+      };
+      const URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };
+      const document = {
+        body: { appendChild: () => {}, removeChild: () => {} },
+        createElement: () => ({ click: () => {} }),
+      };
+      ${getEmbeddedOpeningHoursExportRuntimeJs()}
+      ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
+      return {
+        invBuildXlsxFileMap,
+        downloadGenesysAllYamlsZipFromProfile,
+        getCapturedZipBytes: () => capturedZipBytes,
+      };
+    `;
+    const rt = new Function(combinedRuntime)() as {
+      invBuildXlsxFileMap: (b: unknown) => Record<string, string>;
+      downloadGenesysAllYamlsZipFromProfile: (p: unknown, fname?: string) => void;
+      getCapturedZipBytes: () => Uint8Array | null;
+    };
+
+    const offlineXlsx = rt.invBuildXlsxFileMap(bundle);
+    expect(offlineXlsx['xl/worksheets/sheet12.xml']).toContain(script.inQueueArchyFilename!);
+    expect(offlineXlsx['xl/worksheets/sheet12.xml']).toContain('In-Queue: Valide');
+
+    rt.downloadGenesysAllYamlsZipFromProfile(
+      {
+        profileKey: 'strict-review',
+        modeLabel: 'Strict Holiday Review',
+        generatedAt: tr.generatedAt,
+        overallReadiness: tr.overallReadiness,
+        summary: tr.summary,
+        masterGenesysMermaid: tr.masterGenesysMermaid,
+        adminPrerequisites: prereq,
+        scripts: [
+          {
+            cleanName: script.cleanName,
+            scriptNumber: script.scriptNumber,
+            fileName: script.fileName,
+            targetFlowType: script.targetFlowType,
+            archyFilename: script.archyFilename,
+            archyYaml: script.archyYaml,
+            inQueueArchyFilename: script.inQueueArchyFilename,
+            inQueueArchyYaml: script.inQueueArchyYaml,
+            inQueueYamlValid: script.inQueueYamlValidation?.isValid ?? true,
+            inQueueYamlErrorCount: script.inQueueYamlValidation?.errors.length ?? 0,
+            flowIrJson: JSON.stringify(script.flowIR),
+            readiness: script.readiness,
+            readinessReasons: script.readinessReasons,
+            yamlValid: script.yamlValidation.isValid,
+            yamlErrorCount: script.yamlValidation.errors.length,
+            branchNodeCount: script.migrationGraph.diagnostics.branchNodeCount,
+            prunedDeadPathCount: script.metrics.prunedDeadPathCount,
+          },
+        ],
+      },
+      'test-parity.zip'
+    );
+
+    const zipBytes = rt.getCapturedZipBytes();
+    expect(zipBytes).toBeInstanceOf(Uint8Array);
+    const offlineZip = await JSZip.loadAsync(zipBytes!);
+
+    expect(offlineZip.file(`archy-flows/${script.cleanName}.yaml`)).toBeTruthy();
+    expect(offlineZip.file(`archy-flows/${script.cleanName}_InQueue.yaml`)).toBeTruthy();
+    expect(offlineZip.file(`migration-graphs/${script.cleanName}.graph.json`)).toBeTruthy();
+    expect(offlineZip.file('admin-prerequisites.json')).toBeTruthy();
+
+    const offlinePrereq = JSON.parse(
+      await offlineZip.file('admin-prerequisites.json')!.async('string')
+    );
+    expect(offlinePrereq.schemaVersion).toBe('1.0');
+    expect(offlinePrereq.counts.inQueueCompanionFlows).toBe(1);
+
+    const offlineReadme = await offlineZip.file('README.md')!.async('string');
+    expect(offlineReadme).toContain(
+      '| Avaya Datei | Ziel-Flow-Typ | Archy YAML | In-Queue Begleit-Flow | Migrations-Graph (IR) | Migrationsaufwand | YAML-Status | Branches | Dead Paths | Gründe |'
+    );
+    expect(offlineReadme).toContain('- **In-Queue Begleit-Flows (`*_InQueue.yaml`):** 1');
+    expect(offlineReadme).toContain('- **Admin-Voraussetzungen:** `admin-prerequisites.json`');
+    expect(offlineReadme).toContain('- **Admin-Provisioning-Vorlagen (vorbereitend):** `provisioning/provisioning-manifest.json`');
+  });
+
+  it('GEN-17: derives inventory provisioning templates/ZIP and aligns offline Callflow.html ZIP provisioning artifacts', async () => {
+    const mod = makeModule(
+      'ProvisioningParity',
+      `
+SECTION Start
+  IF TIME OF DAY = 09:00..17:00 THEN
+    IF date = Sys_HolidayList_Region THEN
+      GIVE RAN Holiday_Notice_DE
+      DISCONNECT
+    END IF
+    GIVE RAN Welcome_Prov_DE
+    GIVE MUSIC Hold_Prov_DE
+    WAIT 15
+    QUEUE TO SKILLSET Sales_Prov_Queue
+  ELSE
+    DISCONNECT
+  END IF
+`
+    );
+    const ws = buildScriptWorkspace([mod]);
+    const tr = translateAvayaWorkspaceToGenesys(ws, {
+      targetDivision: 'Retail_DE',
+      resolvedTargetConfig: {
+        enabled: true,
+        holidayLookupTarget: 'dataTable',
+        variableMappings: {
+          Sys_HolidayList_Region: {
+            enabled: true,
+            lookupTarget: 'dataTable',
+            dataTableName: 'DT_Retail_Holidays',
+          },
+        },
+      },
+    });
+    const script = tr.scripts[0];
+    const prereq = buildGenesysAdminPrerequisitesExport(tr);
+    const bundle = buildWorkspaceInventory(ws, {
+      genesysTranslation: tr,
+      genesysTargetDivision: 'Retail_DE',
+    });
+
+    // 1. Inventory-based provisioning export + ZIP
+    const invProv = buildInventoryProvisioningExport(bundle, { targetDivision: 'Retail_DE' });
+    expect(invProv).not.toBeNull();
+    expect(invProv!.manifest.productionProvisioningReady).toBe(false);
+    expect(invProv!.manifest.targetDivision).toBe('Retail_DE');
+    expect(invProv!.promptUploadManifest?.prompts.length).toBeGreaterThanOrEqual(1);
+    expect(invProv!.queuesSkillsTemplate?.queues.length).toBeGreaterThanOrEqual(1);
+    expect(invProv!.dataTableCsvTemplates.some((d) => d.tableName === 'DT_Retail_Holidays')).toBe(true);
+
+    const invZipBlob = await exportInventoryProvisioningZipBlob(bundle, {
+      targetDivision: 'Retail_DE',
+    });
+    const invZip = await JSZip.loadAsync(await invZipBlob.arrayBuffer());
+    expect(invZip.file('provisioning/provisioning-manifest.json')).toBeTruthy();
+    expect(invZip.file('provisioning/prompt-upload-manifest.json')).toBeTruthy();
+    expect(invZip.file('provisioning/queues-skills-template.json')).toBeTruthy();
+    expect(invZip.file('provisioning/data-tables/DT_Retail_Holidays.template.csv')).toBeTruthy();
+    expect(invZip.file('README.md')).toBeTruthy();
+
+    // 2. Offline Callflow.html ZIP runtime emits matching provisioning/* templates
+    const combinedRuntime = `
+      let capturedZipBytes = null;
+      const Blob = function(parts) {
+        if (parts && parts[0] instanceof Uint8Array) capturedZipBytes = parts[0];
+        this.parts = parts;
+      };
+      const URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };
+      const document = {
+        body: { appendChild: () => {}, removeChild: () => {} },
+        createElement: () => ({ click: () => {} }),
+      };
+      ${getEmbeddedOpeningHoursExportRuntimeJs()}
+      ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
+      return {
+        downloadGenesysAllYamlsZipFromProfile,
+        getCapturedZipBytes: () => capturedZipBytes,
+      };
+    `;
+    const rt = new Function(combinedRuntime)() as {
+      downloadGenesysAllYamlsZipFromProfile: (p: unknown, fname?: string) => void;
+      getCapturedZipBytes: () => Uint8Array | null;
+    };
+
+    rt.downloadGenesysAllYamlsZipFromProfile(
+      {
+        profileKey: 'strict-dataTable',
+        modeLabel: 'Strict Holiday Data Table',
+        generatedAt: tr.generatedAt,
+        overallReadiness: tr.overallReadiness,
+        summary: tr.summary,
+        adminPrerequisites: prereq,
+        scripts: [
+          {
+            cleanName: script.cleanName,
+            scriptNumber: script.scriptNumber,
+            fileName: script.fileName,
+            targetFlowType: script.targetFlowType,
+            archyFilename: script.archyFilename,
+            archyYaml: script.archyYaml,
+            inQueueArchyFilename: script.inQueueArchyFilename,
+            inQueueArchyYaml: script.inQueueArchyYaml,
+            readiness: script.readiness,
+            readinessReasons: script.readinessReasons,
+            yamlValid: script.yamlValidation.isValid,
+            yamlErrorCount: script.yamlValidation.errors.length,
+          },
+        ],
+      },
+      'offline-gen17.zip'
+    );
+
+    const zipBytes = rt.getCapturedZipBytes();
+    expect(zipBytes).toBeInstanceOf(Uint8Array);
+    const offlineZip = await JSZip.loadAsync(zipBytes!);
+    expect(offlineZip.file('provisioning/provisioning-manifest.json')).toBeTruthy();
+    expect(offlineZip.file('provisioning/queues-skills-template.json')).toBeTruthy();
+    expect(offlineZip.file('provisioning/prompt-upload-manifest.json')).toBeTruthy();
+    expect(offlineZip.file('provisioning/data-tables/DT_Retail_Holidays.template.csv')).toBeTruthy();
+
+    const offlineManifest = JSON.parse(
+      await offlineZip.file('provisioning/provisioning-manifest.json')!.async('string')
+    );
+    expect(offlineManifest.artifactKind).toBe('preparatory_provisioning_template');
+    expect(offlineManifest.productionProvisioningReady).toBe(false);
+    expect(offlineManifest.targetDivision).toBe('Retail_DE');
+
+    const offlineCsv = await offlineZip
+      .file('provisioning/data-tables/DT_Retail_Holidays.template.csv')!
+      .async('string');
+    expect(offlineCsv).toContain('key,is_holiday,description,avaya_source_variable');
+    expect(offlineCsv).toContain('<YYYY-MM-DD>');
+  });
+
+  it('GEN-18: exposes UAT/reporting counts in inventory JSON, exports UAT/reporting ZIP, and aligns offline Callflow.html ZIP uat-reporting/* artifacts', async () => {
+    const mod = makeModule(
+      'UatReportingParity',
+      `
+SECTION Start
+  IF TIME OF DAY = 09:00..17:00 THEN
+    GIVE RAN Welcome_Uat_DE
+    QUEUE TO SKILLSET Sales_Uat_Queue
+  ELSE
+    GIVE RAN Closed_Uat_DE
+    DISCONNECT
+  END IF
+`
+    );
+    const ws = buildScriptWorkspace([mod]);
+    const tr = translateAvayaWorkspaceToGenesys(ws);
+    const script = tr.scripts[0];
+    const prereq = buildGenesysAdminPrerequisitesExport(tr);
+    const bundle = buildWorkspaceInventory(ws, { genesysTranslation: tr });
+
+    // 1. Inventory summary + JSON export expose UAT/reporting counters
+    expect(bundle.genesysMigration?.summary.uatTotalPaths).toBeGreaterThanOrEqual(2);
+    expect(bundle.genesysMigration?.summary.reportingMilestoneHintCount).toBeGreaterThanOrEqual(2);
+    expect(bundle.genesysMigration?.summary.reportingOutcomeHintCount).toBeGreaterThanOrEqual(2);
+    const invJson = JSON.parse(exportInventoryJson(bundle));
+    expect(invJson.genesysMigration.summary.uatTotalPaths).toBe(
+      bundle.genesysMigration?.summary.uatTotalPaths
+    );
+    expect(invJson.genesysMigration.summary.reportingMilestoneHintCount).toBe(
+      bundle.genesysMigration?.summary.reportingMilestoneHintCount
+    );
+
+    // 2. Standalone UAT & Reporting ZIP export
+    const uatZipBlob = await exportUatAndReportingZipBlob(tr);
+    const uatZip = await JSZip.loadAsync(await uatZipBlob.arrayBuffer());
+    expect(uatZip.file('uat-reporting/uat-path-matrix.json')).toBeTruthy();
+    expect(uatZip.file('uat-reporting/uat-path-matrix.csv')).toBeTruthy();
+    expect(uatZip.file('uat-reporting/reporting-instrumentation-hints.json')).toBeTruthy();
+    expect(uatZip.file('README.md')).toBeTruthy();
+
+    // 3. Offline Callflow.html ZIP runtime emits matching uat-reporting/* artifacts from embedded flowIrJson
+    const combinedRuntime = `
+      let capturedZipBytes = null;
+      const Blob = function(parts) {
+        if (parts && parts[0] instanceof Uint8Array) capturedZipBytes = parts[0];
+        this.parts = parts;
+      };
+      const URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };
+      const document = {
+        body: { appendChild: () => {}, removeChild: () => {} },
+        createElement: () => ({ click: () => {} }),
+      };
+      ${getEmbeddedOpeningHoursExportRuntimeJs()}
+      ${getEmbeddedInventoryAndGenesysZipRuntimeJs()}
+      return {
+        downloadGenesysAllYamlsZipFromProfile,
+        getCapturedZipBytes: () => capturedZipBytes,
+      };
+    `;
+    const rt = new Function(combinedRuntime)() as {
+      downloadGenesysAllYamlsZipFromProfile: (p: unknown, fname?: string) => void;
+      getCapturedZipBytes: () => Uint8Array | null;
+    };
+
+    rt.downloadGenesysAllYamlsZipFromProfile(
+      {
+        profileKey: 'strict-dataAction',
+        modeLabel: 'Holiday DB: Guarded Standard',
+        generatedAt: tr.generatedAt,
+        overallReadiness: tr.overallReadiness,
+        summary: tr.summary,
+        adminPrerequisites: prereq,
+        scripts: [
+          {
+            cleanName: script.cleanName,
+            scriptNumber: script.scriptNumber,
+            fileName: script.fileName,
+            targetFlowType: script.targetFlowType,
+            archyFilename: script.archyFilename,
+            archyYaml: script.archyYaml,
+            flowIrJson: JSON.stringify(script.flowIR),
+            readiness: script.readiness,
+            readinessReasons: script.readinessReasons,
+            yamlValid: script.yamlValidation.isValid,
+            yamlErrorCount: script.yamlValidation.errors.length,
+          },
+        ],
+      },
+      'offline-gen18.zip'
+    );
+
+    const zipBytes = rt.getCapturedZipBytes();
+    expect(zipBytes).toBeInstanceOf(Uint8Array);
+    const offlineZip = await JSZip.loadAsync(zipBytes!);
+    expect(offlineZip.file('uat-reporting/uat-path-matrix.json')).toBeTruthy();
+    expect(offlineZip.file('uat-reporting/uat-path-matrix.csv')).toBeTruthy();
+    expect(offlineZip.file('uat-reporting/reporting-instrumentation-hints.json')).toBeTruthy();
+
+    const offlineMatrix = JSON.parse(
+      await offlineZip.file('uat-reporting/uat-path-matrix.json')!.async('string')
+    );
+    expect(offlineMatrix.artifactKind).toBe('workspace_flowir_uat_path_matrix');
+    expect(offlineMatrix.counts.totalUatPaths).toBeGreaterThanOrEqual(2);
+
+    const offlineHints = JSON.parse(
+      await offlineZip.file('uat-reporting/reporting-instrumentation-hints.json')!.async('string')
+    );
+    expect(offlineHints.productionKpiConfigured).toBe(false);
+    expect(offlineHints.autoEmittedInArchyYaml).toBe(false);
+    expect(offlineHints.counts.milestoneHintCount).toBeGreaterThanOrEqual(2);
+    expect(offlineHints.counts.outcomeHintCount).toBeGreaterThanOrEqual(2);
+
+    const offlineReadme = await offlineZip.file('README.md')!.async('string');
+    expect(offlineReadme).toContain('UAT-Pfadmatrix & optionale Reporting-Hinweise');
+  });
 });
+
+
+

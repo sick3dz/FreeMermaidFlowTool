@@ -95,6 +95,136 @@ export function redactPotentialSecrets(text: string): string {
   return out;
 }
 
+const KNOWN_SECRET_TOKEN_RE = /\b(?:sk|pk|flx|fc|api)[_-]?live[_-]?[A-Za-z0-9_-]{8,}\b/gi;
+
+export interface CollectedSecretAssignment {
+  varName: string;
+  lineNumber?: number;
+}
+
+export interface CollectedModuleSecrets {
+  secretValues: string[];
+  secretAssignments: CollectedSecretAssignment[];
+}
+
+/**
+ * Scans raw OCL text and active variable literals for hardcoded API keys, secrets,
+ * or Bearer tokens using `isHardcodedApiSecretAssignment` and `SECRET_VALUE_PATTERN_RE`.
+ */
+export function collectModuleHardcodedSecrets(
+  rawText: string,
+  activeVars?: Map<string, string>
+): CollectedModuleSecrets {
+  const secretValuesSet = new Set<string>();
+  const secretAssignments: CollectedSecretAssignment[] = [];
+  const seenAssignKey = new Set<string>();
+
+  const recordSecret = (varName: string, rawVal: string, lineNumber?: number) => {
+    const cleanVal = stripQuotes(rawVal);
+    if (!cleanVal) return;
+    if (cleanVal !== '***redacted***' && cleanVal.length >= 8) {
+      secretValuesSet.add(cleanVal);
+      const bearerTail = cleanVal.match(/^bearer\s+([A-Za-z0-9._-]{10,})$/i);
+      if (bearerTail?.[1]) {
+        secretValuesSet.add(bearerTail[1]);
+      }
+    }
+    const key = `${varName.toLowerCase()}:${lineNumber ?? 0}`;
+    if (!seenAssignKey.has(key)) {
+      seenAssignKey.add(key);
+      secretAssignments.push({ varName, ...(lineNumber ? { lineNumber } : {}) });
+    }
+  };
+
+  const lines = String(rawText || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNumber = i + 1;
+    const trimmed = lines[i].trim();
+    if (!trimmed || /^(?:rem\b|\/\/|#|\/\*|\*)/i.test(trimmed)) continue;
+
+    // 1. ASSIGN <val> TO <var>
+    const assignToRe = /\bassign\s+("[^"]+"|'[^']+'|[^\s\r\n;]+)\s+to\s+([A-Za-z_][A-Za-z0-9_]*)\b/gi;
+    let m: RegExpExecArray | null;
+    while ((m = assignToRe.exec(trimmed)) !== null) {
+      if (isHardcodedApiSecretAssignment(m[2], m[1])) {
+        recordSecret(m[2], m[1], lineNumber);
+      }
+    }
+
+    // 2. ASSIGN <var> = <val>
+    const assignEqRe = /\bassign\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:=)\s*("[^"]+"|'[^']+'|[^\r\n;]+)/gi;
+    while ((m = assignEqRe.exec(trimmed)) !== null) {
+      if (!/\bto\s+[A-Za-z_][A-Za-z0-9_]*$/i.test(m[2]) && isHardcodedApiSecretAssignment(m[1], m[2])) {
+        recordSecret(m[1], m[2], lineNumber);
+      }
+    }
+
+    // 3. SET <var> = <val>
+    const setEqRe = /\bset\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:=)\s*("[^"]+"|'[^']+'|[^\r\n;]+)/gi;
+    while ((m = setEqRe.exec(trimmed)) !== null) {
+      if (isHardcodedApiSecretAssignment(m[1], m[2])) {
+        recordSecret(m[1], m[2], lineNumber);
+      }
+    }
+
+    // 4. CONST/VAR/GLOBAL block style `<var> = <val>` or `<var> "<val>"`
+    const declEq = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:=)\s*("[^"]+"|'[^']+'|[^\r\n;]+)$/);
+    if (declEq && isHardcodedApiSecretAssignment(declEq[1], declEq[2])) {
+      recordSecret(declEq[1], declEq[2], lineNumber);
+    }
+
+    // 5. Inline Bearer or explicit secret value tokens (e.g. UUI / SEND REQUEST header)
+    const bearerInline = trimmed.match(/\bBearer\s+([A-Za-z0-9._-]{12,})\b/gi);
+    if (bearerInline) {
+      for (const tok of bearerInline) {
+        recordSecret('Authorization', tok, lineNumber);
+      }
+    }
+    const secretPrefixed = trimmed.match(KNOWN_SECRET_TOKEN_RE);
+    if (secretPrefixed) {
+      for (const tok of secretPrefixed) {
+        recordSecret('API_KEY', tok, lineNumber);
+      }
+    }
+  }
+
+  if (activeVars) {
+    for (const [vName, vVal] of activeVars.entries()) {
+      if (isHardcodedApiSecretAssignment(vName, vVal)) {
+        recordSecret(vName, vVal);
+      }
+    }
+  }
+
+  const secretValues = Array.from(secretValuesSet).sort((a, b) => b.length - a.length);
+  return { secretValues, secretAssignments };
+}
+
+/**
+ * Redacts Bearer tokens, inline key=value pairs, known live secret prefixes, and any
+ * extracted module secret literals from arbitrary text before emitting Genesys artifacts.
+ */
+export function redactTextWithSecretLiterals(
+  text: string,
+  extraSecretLiterals?: Iterable<string>
+): string {
+  if (!text) return '';
+  let out = redactPotentialSecrets(String(text));
+  out = out.replace(KNOWN_SECRET_TOKEN_RE, '***redacted***');
+  if (extraSecretLiterals) {
+    const sorted = Array.from(new Set(extraSecretLiterals))
+      .map((s) => String(s || '').trim())
+      .filter((s) => s.length >= 6 && s !== '***redacted***')
+      .sort((a, b) => b.length - a.length);
+    for (const secret of sorted) {
+      if (out.includes(secret)) {
+        out = out.split(secret).join('***redacted***');
+      }
+    }
+  }
+  return out;
+}
+
 function detectApiVersionFromText(text: string): {
   apiVersion: FlixcheckApiVersionStatus;
   endpointPath?: string;
@@ -586,3 +716,179 @@ export function analyzeModuleExternalApiHealth(mod: ScriptModule): CallflowHealt
 
   return findings;
 }
+
+export interface ModuleIntegrationRiskSummary {
+  hasExternalApi: boolean;
+  hasFlixcheck: boolean;
+  hasHardcodedSecret: boolean;
+  secretAssignments: CollectedSecretAssignment[];
+  secretValues: string[];
+  hasDeprecatedV1: boolean;
+  deprecatedEndpoints: string[];
+  hasMissingResponseHandler: boolean;
+  hasMissingErrorFallback: boolean;
+  hasMissingContractFields: boolean;
+  missingContractFields: string[];
+  flixcheckContract: {
+    apiVersion?: FlixcheckApiVersionStatus;
+    endpointPath?: string;
+    templateId?: string;
+    channel?: FlixcheckChannelKind;
+    channelLabel?: string;
+    customValueVars?: string[];
+  };
+}
+
+/**
+ * Extracts structured security, deprecation, and contract-completeness risk signals
+ * for a ScriptModule so downstream Genesys migration layers can surface them without
+ * false positives on ordinary internal Avaya HDX commands.
+ */
+export function extractModuleIntegrationRiskSummary(
+  mod?: ScriptModule,
+  fallbackRawText?: string,
+  activeVars?: Map<string, string>
+): ModuleIntegrationRiskSummary {
+  const rawText = String(mod?.rawText || fallbackRawText || '');
+  const collectedSecrets = collectModuleHardcodedSecrets(rawText, activeVars);
+
+  let hasExternalApi = false;
+  let hasFlixcheck = false;
+  let hasRuleSecret = false;
+  let hasDeprecatedV1 = false;
+  const deprecatedEndpointsSet = new Set<string>();
+  let hasMissingResponseHandler = false;
+  let hasMissingErrorFallback = false;
+  const missingContractFieldsSet = new Set<string>();
+
+  let contractApiVersion: FlixcheckApiVersionStatus | undefined;
+  let contractEndpointPath: string | undefined;
+  let contractTemplateId: string | undefined;
+  let contractChannel: FlixcheckChannelKind | undefined;
+  let contractChannelLabel: string | undefined;
+  const customValueVarsSet = new Set<string>();
+
+  for (const rule of mod?.rules || []) {
+    const ext = rule.externalIntegration;
+    if (!ext) continue;
+    hasExternalApi = true;
+    if (ext.isFlixcheck) {
+      hasFlixcheck = true;
+    }
+    if (ext.hasHardcodedSecret) {
+      hasRuleSecret = true;
+    }
+
+    if (ext.isFlixcheck && ext.apiVersion === 'v1-legacy') {
+      hasDeprecatedV1 = true;
+      deprecatedEndpointsSet.add(ext.endpointPath || '/api/v1/');
+    }
+
+    if (ext.commandKind === 'send-request' || ext.commandKind === 'host-call') {
+      if (ext.hasResponseHandler === false) {
+        hasMissingResponseHandler = true;
+      }
+      if (ext.hasErrorFallback === false) {
+        hasMissingErrorFallback = true;
+      }
+    }
+
+    if (
+      ext.isFlixcheck &&
+      (ext.action === 'create-check' ||
+        ext.commandKind === 'send-request' ||
+        ext.commandKind === 'host-call')
+    ) {
+      if (!ext.templateId) {
+        missingContractFieldsSet.add('templateId');
+      }
+      if (ext.channel === 'unknown') {
+        missingContractFieldsSet.add('channel');
+      }
+    }
+
+    if (ext.isFlixcheck) {
+      if (!contractApiVersion || (contractApiVersion === 'via-provider' && ext.apiVersion !== 'via-provider')) {
+        contractApiVersion = ext.apiVersion;
+      }
+      if (!contractEndpointPath && ext.endpointPath) {
+        contractEndpointPath = redactTextWithSecretLiterals(ext.endpointPath, collectedSecrets.secretValues);
+      }
+      if (
+        !contractTemplateId &&
+        ext.templateId &&
+        !isHardcodedApiSecretAssignment('templateId', ext.templateId)
+      ) {
+        contractTemplateId = redactTextWithSecretLiterals(ext.templateId, collectedSecrets.secretValues);
+      }
+      if ((!contractChannel || contractChannel === 'unknown') && ext.channel && ext.channel !== 'unknown') {
+        contractChannel = ext.channel;
+        contractChannelLabel = ext.channelLabel;
+      } else if (!contractChannel && ext.channel) {
+        contractChannel = ext.channel;
+      }
+      for (const cv of ext.customValueVars || []) {
+        if (!SECRET_ASSIGN_VAR_RE.test(cv)) {
+          customValueVarsSet.add(cv);
+        }
+      }
+    }
+  }
+
+  // If rawText explicitly uses FlixCheck v1 URL/keyword outside comments without a parsed externalIntegration rule
+  const nonCommentRaw = rawText
+    .split(/\r?\n/)
+    .filter((l) => {
+      const t = l.trim();
+      return t && !/^(?:rem\b|\/\/|#|\/\*|\*)/i.test(t);
+    })
+    .join('\n');
+
+  if (!hasFlixcheck && FLIXCHECK_KEYWORD_RE.test(nonCommentRaw)) {
+    hasFlixcheck = true;
+    hasExternalApi = true;
+  }
+  if (hasFlixcheck && !hasDeprecatedV1) {
+    const verInfo = detectApiVersionFromText(nonCommentRaw);
+    if (verInfo.apiVersion === 'v1-legacy') {
+      hasDeprecatedV1 = true;
+      deprecatedEndpointsSet.add(verInfo.endpointPath || '/api/v1/');
+      if (!contractApiVersion) contractApiVersion = 'v1-legacy';
+      if (!contractEndpointPath && verInfo.endpointPath) {
+        contractEndpointPath = redactTextWithSecretLiterals(verInfo.endpointPath, collectedSecrets.secretValues);
+      }
+    }
+  }
+
+  // Reconcile contract missing fields across aggregated FlixCheck metadata
+  if (hasFlixcheck && missingContractFieldsSet.size > 0) {
+    if (contractTemplateId) missingContractFieldsSet.delete('templateId');
+    if (contractChannel && contractChannel !== 'unknown') missingContractFieldsSet.delete('channel');
+  }
+
+  const missingContractFields = Array.from(missingContractFieldsSet);
+  const hasHardcodedSecret = hasRuleSecret || collectedSecrets.secretAssignments.length > 0 || collectedSecrets.secretValues.length > 0;
+
+  return {
+    hasExternalApi,
+    hasFlixcheck,
+    hasHardcodedSecret,
+    secretAssignments: collectedSecrets.secretAssignments,
+    secretValues: collectedSecrets.secretValues,
+    hasDeprecatedV1,
+    deprecatedEndpoints: Array.from(deprecatedEndpointsSet),
+    hasMissingResponseHandler,
+    hasMissingErrorFallback,
+    hasMissingContractFields: missingContractFields.length > 0,
+    missingContractFields,
+    flixcheckContract: {
+      ...(contractApiVersion ? { apiVersion: contractApiVersion } : {}),
+      ...(contractEndpointPath ? { endpointPath: contractEndpointPath } : {}),
+      ...(contractTemplateId ? { templateId: contractTemplateId } : {}),
+      ...(contractChannel ? { channel: contractChannel } : {}),
+      ...(contractChannelLabel ? { channelLabel: contractChannelLabel } : {}),
+      ...(customValueVarsSet.size > 0 ? { customValueVars: Array.from(customValueVarsSet).slice(0, 6) } : {}),
+    },
+  };
+}
+

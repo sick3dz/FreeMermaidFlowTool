@@ -77,7 +77,7 @@ export interface SbomPackageItem {
   corporateNote: string;
 }
 
-export const AUDIT_APP_VERSION = '1.7.8';
+export const AUDIT_APP_VERSION = '1.8.0';
 
 export const ENTERPRISE_HIGHLIGHT_TILES: EnterpriseHighlightTile[] = [
   {
@@ -488,9 +488,9 @@ export const ENTERPRISE_STAKEHOLDER_FACTS: EnterpriseStakeholderFact[] = [
   {
     id: 'arch-genesys-flowir',
     stakeholder: 'IT-Betrieb / Paketierung',
-    factTitle: 'Deterministische Genesys Cloud Architect Migration (FlowIR v1.1)',
+    factTitle: 'Deterministische Genesys Cloud Architect Migration (FlowIR v1.2)',
     evidence: 'Übersetzt Avaya-OCL-Skripte offline im RAM in validiertes Archy-YAML (Holiday DB: Guarded Standard mit Data Action Holiday_Service / CheckHolidayByDate oder Data Table → Flow.IsExternalHolidayToday, Strict Holiday Review auf Wunsch, WAIT source_hint) ohne Cloud-API-Call.',
-    reference: 'FlowIR v1.1 · Zero-API',
+    reference: 'FlowIR v1.2 · Zero-API',
   },
   {
     id: 'rev-inventory-export',
@@ -714,12 +714,12 @@ if (incomingHasData || !existingCache.hasProjectData) {
   {
     id: 'genesys-flowir-migration-engine',
     numberLabel: '08',
-    title: 'Genesys Cloud Architect Migration Engine, FlowIR v1.1, Holiday DB: Guarded Standard & WAIT source_hint',
+    title: 'Genesys Cloud Architect Migration Engine, FlowIR v1.2, Holiday DB: Guarded Standard & WAIT source_hint',
     category: 'Migration · Guarded Standard · Deterministisches Archy-YAML',
     relevanceForCompany:
       'Bei der Migration von Avaya-AACC-Beständen nach Genesys Cloud CX dürfen weder erfundene Datenquellen (getParticipantData) noch unbewiesene Disconnects oder Cloud-Uploads entstehen.',
     technicalExplanation:
-      'Die zweistufige Migrations-Pipeline trennt Avaya-Analyse, kanonische FlowIR-v1.1-Zwischenrepräsentation und Genesys-Archy-YAML-Rendering strikt im Browser-RAM. Im Modus Holiday DB: Guarded Standard werden ausschließlich erkannte externe Feiertags-DB-Muster mit zeitbezogener Prüfung (oder explizitem Override) als Data Action (Holiday_Service / CheckHolidayByDate) bzw. Data Table mit typisiertem Boolean isHoliday → Flow.IsExternalHolidayToday, Fail-Open false bei failure/timeout und terminalem Feiertagszweig gerendert. Alle nicht-holiday Variablen bleiben unberührt im Review; Strict Holiday Review bleibt jederzeit umschaltbar. Avaya-WAIT-Befehle werden zweiphasig geprüft und sauber als source_hint getrennt.',
+      'Die zweistufige Migrations-Pipeline trennt Avaya-Analyse, kanonische FlowIR-v1.2-Zwischenrepräsentation und Genesys-Archy-YAML-Rendering strikt im Browser-RAM. Im Modus Holiday DB: Guarded Standard werden ausschließlich erkannte externe Feiertags-DB-Muster mit zeitbezogener Prüfung (oder explizitem Override) als Data Action (Holiday_Service / CheckHolidayByDate) bzw. Data Table mit typisiertem Boolean isHoliday → Flow.IsExternalHolidayToday, Fail-Open false bei failure/timeout und terminalem Feiertagszweig gerendert. Alle nicht-holiday Variablen bleiben unberührt im Review; Strict Holiday Review bleibt jederzeit umschaltbar. Avaya-WAIT-Befehle werden zweiphasig geprüft und sauber als source_hint getrennt.',
     excludedRisk:
       'Kein API-Call an Genesys Cloud oder KI-Dienste, keine automatische Umwandlung von nicht-holiday Variablen, keine leeren Fehlerzweige und keine unerreichbaren Legacy-Task-Fragmente im finalen Archy-YAML.',
     moduleHint: 'src/utils/genesysMigrationAnalyzer.ts · src/utils/genesysFlowIR.ts',

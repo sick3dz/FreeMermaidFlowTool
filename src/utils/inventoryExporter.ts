@@ -40,10 +40,23 @@ import {
   formatFolderReferenceKindLabel,
 } from './callflowFileImporter';
 import {
+  AudioBindingMode,
+  GenesysAdminChecklistItem,
+  GenesysAdminObjectType,
+  PriorityMappingPolicy,
+  GenesysAdminProvisioningBundle,
+  GenesysProjectOverrides,
   GenesysReadinessLevel,
+  GenesysTargetFlowType,
   GenesysWorkspaceTranslation,
+  GenesysWorkspaceUatAndReportingBundle,
   ResolvedTargetConfig,
+  TargetClassificationOverrideKind,
+  buildGenesysAdminProvisioningBundleFromChecklist,
+  buildGenesysUatAndReportingExport,
+  countActiveGenesysProjectOverrides,
   formatGenesysEffortLevel,
+  toArchySlug,
   translateAvayaWorkspaceToGenesys,
 } from './genesysMigrationAnalyzer';
 import {
@@ -185,6 +198,10 @@ export interface InventoryItem {
   isCommonModuleCandidate?: boolean;
   /** Zugeordneter Genesys Cloud Zieltyp / Hinweis. */
   genesysTargetHint?: string;
+  /** Normalisierter Genesys Cloud User-Prompt-Slug (nur für prompts_wavs). */
+  promptSlug?: string;
+  /** Konkrete Archy-Prompt-Binding-Referenz `Prompt.<Slug>` (nur für prompts_wavs). */
+  audioBindingRef?: string;
 }
 
 export interface InventoryCategorySummary {
@@ -247,11 +264,17 @@ export interface InventoryGenesysScriptEntry {
   isEntryPoint: boolean;
   incomingCallCount: number;
   isCommonModuleTarget: boolean;
+  targetFlowType?: GenesysTargetFlowType;
+  flowTypeOverridden?: boolean;
+  isManuallyEditedYaml?: boolean;
   readiness: GenesysReadinessLevel;
   readinessReasons: string[];
   yamlValid: boolean;
   yamlErrorCount: number;
   yamlWarningCount: number;
+  inQueueArchyFilename?: string;
+  inQueueYamlValid?: boolean;
+  inQueueYamlErrorCount?: number;
   irValid: boolean;
   irFindingCount: number;
   warningCount: number;
@@ -333,6 +356,16 @@ export interface InventoryGenesysMigrationSummary {
     blockerCount: number;
     holidayResolvedCount: number;
     holidayReviewCount: number;
+    manuallyEditedScriptCount?: number;
+    flowTypeOverrideCount?: number;
+    targetOverrideCount?: number;
+    hasProjectOverrides?: boolean;
+    /** GEN-18: Zusammenfassung der aus FlowIR abgeleiteten UAT-Pfadmatrix & optionalen Reporting-Hinweise. */
+    uatTotalPaths?: number;
+    uatGenericFallbackPaths?: number;
+    uatPathsWithFindings?: number;
+    reportingMilestoneHintCount?: number;
+    reportingOutcomeHintCount?: number;
   };
   scripts: InventoryGenesysScriptEntry[];
   findings: InventoryMigrationFinding[];
@@ -345,6 +378,13 @@ export interface BuildWorkspaceInventoryOptions {
   genesysTranslation?: GenesysWorkspaceTranslation | null;
   genesysCompatibilityStubMode?: boolean;
   genesysResolvedTargetConfig?: ResolvedTargetConfig;
+  genesysPriorityMappingPolicy?: PriorityMappingPolicy;
+  genesysDefaultLanguage?: string;
+  genesysDefaultCountryCallingCode?: string;
+  genesysTargetDivision?: string;
+  genesysAudioBindingMode?: AudioBindingMode;
+  genesysTargetClassificationOverrides?: Record<string, TargetClassificationOverrideKind>;
+  genesysProjectOverrides?: Partial<GenesysProjectOverrides>;
   includeGenesysAnalysis?: boolean;
 }
 
@@ -896,6 +936,13 @@ export function buildWorkspaceInventory(
       genesysTranslation = translateAvayaWorkspaceToGenesys(safeWorkspace, {
         compatibilityStubMode: Boolean(options?.genesysCompatibilityStubMode),
         resolvedTargetConfig: options?.genesysResolvedTargetConfig,
+        priorityMappingPolicy: options?.genesysPriorityMappingPolicy,
+        defaultLanguage: options?.genesysDefaultLanguage,
+        defaultCountryCallingCode: options?.genesysDefaultCountryCallingCode,
+        targetDivision: options?.genesysTargetDivision,
+        audioBindingMode: options?.genesysAudioBindingMode,
+        targetClassificationOverrides: options?.genesysTargetClassificationOverrides,
+        projectOverrides: options?.genesysProjectOverrides,
       });
     } catch {
       genesysTranslation = null;
@@ -2554,6 +2601,12 @@ export function buildWorkspaceInventory(
     const isCommonModuleCandidate =
       it.category === 'subflows_modules' && sortedScripts.length >= 3;
 
+    const isPromptItem = it.category === 'prompts_wavs';
+    const promptSlug = isPromptItem
+      ? toArchySlug(it.name.replace(/\.(?:wav|vox|ulaw|mp3)$/i, ''), 'Prompt')
+      : undefined;
+    const audioBindingRef = promptSlug ? `Prompt.${promptSlug}` : undefined;
+
     return {
       id: it.id,
       category: it.category,
@@ -2588,6 +2641,8 @@ export function buildWorkspaceInventory(
       timerSeconds: it.timerSeconds,
       isCommonModuleCandidate: isCommonModuleCandidate || undefined,
       genesysTargetHint: it.genesysTargetHint,
+      promptSlug,
+      audioBindingRef,
     };
   });
 
@@ -2639,11 +2694,27 @@ export function buildWorkspaceInventory(
         isEntryPoint: gs.isEntryPoint,
         incomingCallCount: gs.incomingCallCount,
         isCommonModuleTarget: gs.isCommonModuleTarget,
+        targetFlowType: gs.targetFlowType,
+        ...(gs.flowTypeOverridden ? { flowTypeOverridden: true } : {}),
+        ...(gs.isManuallyEditedYaml ? { isManuallyEditedYaml: true } : {}),
         readiness: gs.readiness,
         readinessReasons: [...(gs.readinessReasons || [])],
-        yamlValid: Boolean(gs.yamlValidation?.isValid),
-        yamlErrorCount: gs.yamlValidation?.errors?.length || 0,
-        yamlWarningCount: gs.yamlValidation?.warnings?.length || 0,
+        yamlValid:
+          Boolean(gs.yamlValidation?.isValid) &&
+          (!gs.inQueueYamlValidation || gs.inQueueYamlValidation.isValid),
+        yamlErrorCount:
+          (gs.yamlValidation?.errors?.length || 0) +
+          (gs.inQueueYamlValidation?.errors?.length || 0),
+        yamlWarningCount:
+          (gs.yamlValidation?.warnings?.length || 0) +
+          (gs.inQueueYamlValidation?.warnings?.length || 0),
+        ...(gs.inQueueArchyFilename
+          ? {
+              inQueueArchyFilename: gs.inQueueArchyFilename,
+              inQueueYamlValid: gs.inQueueYamlValidation?.isValid ?? true,
+              inQueueYamlErrorCount: gs.inQueueYamlValidation?.errors?.length || 0,
+            }
+          : {}),
         irValid: Boolean(gs.irValidation?.isValid),
         irFindingCount: gs.irValidation?.findings?.length || 0,
         warningCount: gs.warnings?.length || 0,
@@ -2682,7 +2753,7 @@ export function buildWorkspaceInventory(
         });
       });
 
-      // FlowIR v1.1 findings
+      // FlowIR v1.2 findings
       (gs.irValidation?.findings || []).forEach((f, idx) => {
         const rawSev = String(f.severity || 'WARN').toUpperCase();
         const sev: InventoryMigrationFinding['severity'] =
@@ -2699,7 +2770,7 @@ export function buildWorkspaceInventory(
         migrationFindings.push({
           id: `ir::${gs.scriptKey}::${f.code}::${lineNum || 0}::${idx}`,
           source: 'flow-ir',
-          sourceLabel: 'FlowIR v1.1',
+          sourceLabel: 'FlowIR v1.2',
           severity: sev,
           severityLabel: sev === 'error' ? 'Fehler' : sev === 'info' ? 'Hinweis' : 'Warnung',
           code: f.code,
@@ -2743,6 +2814,42 @@ export function buildWorkspaceInventory(
           scriptNumber: gs.scriptNumber,
           scriptName,
           fileName: gs.fileName,
+          lineNumber: yw.lineNumber,
+          message: redactInventorySnippet(yw.message),
+          suggestion: yw.suggestion ? redactInventorySnippet(yw.suggestion) : undefined,
+        });
+      });
+
+      // In-Queue companion Archy YAML validation errors & warnings
+      (gs.inQueueYamlValidation?.errors || []).forEach((ye, idx) => {
+        migrationFindings.push({
+          id: `inq-ye::${gs.scriptKey}::${ye.code}::${ye.lineNumber}::${idx}`,
+          source: 'yaml-validation',
+          sourceLabel: 'Archy YAML (In-Queue)',
+          severity: 'blocker',
+          severityLabel: 'In-Queue YAML-Fehler',
+          code: ye.code,
+          category: ye.field || 'YAML-Schema',
+          scriptNumber: gs.scriptNumber,
+          scriptName,
+          fileName: gs.inQueueArchyFilename || gs.fileName,
+          lineNumber: ye.lineNumber,
+          message: redactInventorySnippet(ye.message),
+          suggestion: ye.suggestion ? redactInventorySnippet(ye.suggestion) : undefined,
+        });
+      });
+      (gs.inQueueYamlValidation?.warnings || []).forEach((yw, idx) => {
+        migrationFindings.push({
+          id: `inq-yw::${gs.scriptKey}::${yw.code}::${yw.lineNumber}::${idx}`,
+          source: 'yaml-validation',
+          sourceLabel: 'Archy YAML (In-Queue)',
+          severity: 'warning',
+          severityLabel: 'In-Queue YAML-Warnung',
+          code: yw.code,
+          category: yw.field || 'YAML-Schema',
+          scriptNumber: gs.scriptNumber,
+          scriptName,
+          fileName: gs.inQueueArchyFilename || gs.fileName,
           lineNumber: yw.lineNumber,
           message: redactInventorySnippet(yw.message),
           suggestion: yw.suggestion ? redactInventorySnippet(yw.suggestion) : undefined,
@@ -2809,6 +2916,13 @@ export function buildWorkspaceInventory(
   const holidayResolvedCount = holidayDbRecords.filter((r) => r.status === 'resolved').length;
   const holidayReviewCount = holidayDbRecords.filter((r) => r.status === 'review').length;
 
+  const genesysOverrideCounts = genesysTranslation
+    ? countActiveGenesysProjectOverrides(genesysTranslation.projectOverrides)
+    : null;
+  const genesysUatReporting = genesysTranslation
+    ? buildGenesysUatAndReportingExport(genesysTranslation)
+    : null;
+
   const genesysMigration: InventoryGenesysMigrationSummary | null = genesysTranslation
     ? {
         modeLabel: genesysTranslation.compatibilityStubMode
@@ -2833,6 +2947,19 @@ export function buildWorkspaceInventory(
           ).length,
           holidayResolvedCount,
           holidayReviewCount,
+          manuallyEditedScriptCount: genesysTranslation.summary.manuallyEditedScriptCount || 0,
+          flowTypeOverrideCount: genesysTranslation.summary.flowTypeOverrideCount || 0,
+          targetOverrideCount: genesysOverrideCounts?.targetClassificationOverrideCount || 0,
+          hasProjectOverrides: Boolean(
+            (genesysOverrideCounts && genesysOverrideCounts.totalCount > 0) ||
+              (genesysTranslation.summary.manuallyEditedScriptCount || 0) > 0 ||
+              (genesysTranslation.summary.flowTypeOverrideCount || 0) > 0
+          ),
+          uatTotalPaths: genesysUatReporting?.counts.totalUatPaths || 0,
+          uatGenericFallbackPaths: genesysUatReporting?.counts.genericFallbackPaths || 0,
+          uatPathsWithFindings: genesysUatReporting?.counts.pathsWithFindings || 0,
+          reportingMilestoneHintCount: genesysUatReporting?.counts.milestoneHintCount || 0,
+          reportingOutcomeHintCount: genesysUatReporting?.counts.outcomeHintCount || 0,
         },
         scripts: genesysScripts,
         findings: migrationFindings,
@@ -3340,14 +3467,22 @@ export function exportInventoryCsv(
     ];
     const rows: Array<Array<string | number>> = [];
     for (const gs of bundle.genesysMigration?.scripts || []) {
+      const yamlCol = gs.inQueueArchyFilename
+        ? `${gs.archyFilename} (+ ${gs.inQueueArchyFilename})`
+        : gs.archyFilename;
+      const yamlStatusCol =
+        (gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`) +
+        (gs.inQueueArchyFilename
+          ? ` (In-Queue: ${gs.inQueueYamlValid === false ? `${gs.inQueueYamlErrorCount || 0} Fehler` : 'Valide'})`
+          : '');
       rows.push([
         'Genesys Skript-Migrationsaufwand',
         gs.scriptNumber,
         gs.scriptName,
         gs.fileName,
         formatGenesysEffortLevel(gs.readiness),
-        gs.archyFilename,
-        gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`,
+        yamlCol,
+        yamlStatusCol,
         `${gs.warningCount} Warnungen · ${gs.irFindingCount} IR-Befunde`,
         `${gs.actionCount} Aktionen · ${gs.skillsetCount} Skillsets`,
         '',
@@ -4022,6 +4157,11 @@ export function buildInventoryXlsxFileMap(
       emptyMessage: 'Keine Prompts, RAN-IDs oder Audio-Dateien erkannt.',
       extraColumns: [
         {
+          header: 'Genesys Prompt-Slug',
+          width: 28,
+          getValue: (i) => i.audioBindingRef || (i.promptSlug ? `Prompt.${i.promptSlug}` : '—'),
+        },
+        {
           header: 'Sections (alle)',
           width: 26,
           getValue: (i) => (i.sections || []).join(', ') || '—',
@@ -4262,17 +4402,25 @@ export function buildInventoryXlsxFileMap(
         const isOdd = rowIdx++ % 2 === 1;
         const bs = isOdd ? S.BODY_ODD : S.BODY_EVEN;
         const reasons = (gs.readinessReasons || []).join(' | ') || '—';
+        const yamlCol = gs.inQueueArchyFilename
+          ? `${gs.archyFilename} (+ ${gs.inQueueArchyFilename})`
+          : gs.archyFilename;
+        const yamlStatusCol =
+          (gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`) +
+          (gs.inQueueArchyFilename
+            ? ` (In-Queue: ${gs.inQueueYamlValid === false ? `${gs.inQueueYamlErrorCount || 0} Fehler` : 'Valide'})`
+            : '');
         rows.push({
-          height: estimateRowHeight([reasons, gs.archyFilename]),
+          height: estimateRowHeight([reasons, yamlCol]),
           cells: [
             { value: 'Genesys Skript-Migrationsaufwand', style: bs },
             { value: safeExcelCellValue(gs.scriptNumber), style: isOdd ? S.SCRIPT_ODD : S.SCRIPT_EVEN },
             { value: safeExcelCellValue(gs.scriptName), style: bs },
             { value: safeExcelCellValue(gs.fileName), style: bs },
             { value: formatGenesysEffortLevel(gs.readiness), style: readinessToExcelStyle(gs.readiness) },
-            { value: safeExcelCellValue(gs.archyFilename), style: bs },
+            { value: safeExcelCellValue(yamlCol), style: bs },
             {
-              value: gs.yamlValid ? 'Valide' : `${gs.yamlErrorCount} YAML-Fehler`,
+              value: yamlStatusCol,
               style: gs.yamlValid ? S.CAT_247 : S.CAT_HOLIDAY,
             },
             {
@@ -4516,6 +4664,265 @@ export async function exportInventoryXlsxBlob(
   return new Blob([copy], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
+}
+
+/**
+ * GEN-17: Leitet maschinenlesbare, vorbereitende Admin-Provisioning-Vorlagen
+ * (Prompt-Manifest, Queues/Skills-Skeleton, Schedules/Emergency-Skeleton, Data Actions,
+ * Data-Table-CSV-Vorlagen) direkt aus einem WorkspaceInventoryBundle ab.
+ */
+export function buildInventoryProvisioningExport(
+  bundle: WorkspaceInventoryBundle,
+  options?: {
+    defaultLanguage?: string;
+    targetDivision?: string;
+    audioBindingMode?: AudioBindingMode;
+  }
+): GenesysAdminProvisioningBundle | null {
+  const checklistMap = new Map<string, GenesysAdminChecklistItem>();
+  const addItem = (
+    objectType: GenesysAdminObjectType,
+    rawName: string,
+    scripts: string[],
+    actionNote: string,
+    requiredBeforePublish = true
+  ) => {
+    const name = redactPotentialSecrets(String(rawName || '').trim());
+    if (!name) return;
+    const key = `${objectType}::${name.toLowerCase()}`;
+    const cleanScripts = scripts
+      .map((s) => redactPotentialSecrets(String(s || '').trim()))
+      .filter(Boolean);
+    const existing = checklistMap.get(key);
+    if (!existing) {
+      checklistMap.set(key, {
+        objectType,
+        name,
+        usedByScripts: Array.from(new Set(cleanScripts)),
+        actionNote: redactPotentialSecrets(actionNote),
+        requiredBeforePublish,
+      });
+    } else {
+      for (const sc of cleanScripts) {
+        if (!existing.usedByScripts.includes(sc)) existing.usedByScripts.push(sc);
+      }
+      if (requiredBeforePublish) existing.requiredBeforePublish = true;
+    }
+  };
+
+  const promptHints: Array<{ promptSlug: string; avayaName: string; audioBindingRef?: string }> = [];
+
+  for (const item of bundle.items || []) {
+    if (item.status === 'deactivated' || item.status === 'unused') continue;
+    const scripts =
+      item.scriptLabelsList && item.scriptLabelsList.length > 0
+        ? item.scriptLabelsList
+        : item.scriptNumbers || [];
+
+    if (item.category === 'prompts_wavs') {
+      const slug = item.promptSlug || toArchySlug(item.name, 'prompt');
+      promptHints.push({
+        promptSlug: slug,
+        avayaName: redactPotentialSecrets(item.name),
+        audioBindingRef: item.audioBindingRef,
+      });
+      addItem(
+        'Audio Prompt',
+        slug,
+        scripts,
+        item.genesysTargetHint ||
+          'User Prompt in Architect anlegen und WAV-Aufnahme (inkl. Sprachvariante) hochladen.',
+        false
+      );
+    } else if (
+      item.category === 'skillsets_queues' &&
+      (item.subType === 'skillset' || item.subType === 'overflow-skillset')
+    ) {
+      const qName = toArchySlug(item.name, 'Queue');
+      const isOverflow = item.subType === 'overflow-skillset';
+      addItem(
+        'Queue',
+        qName,
+        scripts,
+        isOverflow
+          ? 'ACD-Queue / Überlauf-Queue in Genesys Admin anlegen (ggf. Bullseye-Routing prüfen).'
+          : 'ACD-Queue in Genesys Admin anlegen und Agenten/In-Queue-Flow zuordnen.',
+        true
+      );
+      if (isOverflow) {
+        addItem(
+          'Skill & Bullseye',
+          qName,
+          scripts,
+          'Überlauf-Skill / Bullseye-Ring in Genesys Admin konfigurieren.',
+          true
+        );
+      }
+    } else if (
+      item.category === 'schedules_holidays' &&
+      (item.subType === 'schedule-window' || item.subType === 'sondzeit-profile')
+    ) {
+      const sgName = toArchySlug(item.name, 'ScheduleGroup');
+      addItem(
+        'Schedule Group',
+        sgName,
+        scripts,
+        'Schedule Group inkl. Open/Closed/Holiday Schedules in Genesys Admin anlegen.',
+        true
+      );
+    } else if (item.category === 'external_db_hist_api') {
+      addItem(
+        'Data Action',
+        item.name,
+        scripts,
+        item.genesysTargetHint ||
+          'Data Action (REST/Integration) in Genesys Admin konfigurieren (Credentials ausschließlich über Integration).',
+        true
+      );
+    }
+  }
+
+  for (const rec of bundle.holidayDbRecords || []) {
+    const scriptLabel = rec.scriptName
+      ? `${rec.scriptNumber} (${rec.scriptName})`
+      : rec.scriptNumber;
+    if (rec.lookupTarget === 'dataTable') {
+      addItem(
+        'Data Table',
+        rec.targetName,
+        [scriptLabel],
+        `Externe Feiertags-DB für ${rec.variableName} (Guarded Standard, Fail-Open false)`,
+        true
+      );
+    } else if (rec.lookupTarget === 'dataAction') {
+      addItem(
+        'Data Action',
+        rec.targetName,
+        [scriptLabel],
+        `Externe Feiertags-DB für ${rec.variableName} (Guarded Standard, Fail-Open false)`,
+        true
+      );
+    }
+  }
+
+  for (const sc of bundle.genesysMigration?.scripts || []) {
+    const label = `${sc.scriptNumber} (${sc.cleanName})`;
+    if (sc.inQueueArchyFilename) {
+      addItem(
+        'In-Queue Call Flow',
+        `${sc.cleanName}_InQueue`,
+        [label],
+        'Separaten In-Queue Call Flow importieren und an ACD-Queue binden.',
+        true
+      );
+    }
+    if (sc.isCommonModuleTarget || sc.targetFlowType === 'commonModule') {
+      addItem(
+        'Common Module',
+        sc.cleanName,
+        [label],
+        'Common Module Flow vor aufrufenden Inbound-Flows publizieren.',
+        true
+      );
+    }
+  }
+
+  const adminChecklist = Array.from(checklistMap.values());
+  if (adminChecklist.length === 0) return null;
+
+  return buildGenesysAdminProvisioningBundleFromChecklist({
+    adminChecklist,
+    generatedAt: bundle.generatedAt,
+    sourceMode: bundle.genesysMigration?.modeLabel || 'workspace-inventory',
+    defaultLanguage: options?.defaultLanguage,
+    targetDivision: options?.targetDivision,
+    audioBindingMode: options?.audioBindingMode,
+    scheduleHints: (bundle.scheduleOverviewRows || []).map((row) => ({
+      scriptName: row.scriptName,
+      stepName: row.stepName,
+      openingHours: row.openingHours,
+      holidayAndSpecial: row.holidayAndSpecial,
+    })),
+    holidayRecords: (bundle.holidayDbRecords || []).map((rec) => ({
+      variableName: rec.variableName,
+      targetName: rec.targetName,
+      lookupTarget: rec.lookupTarget,
+      booleanVarName: rec.booleanVarName,
+    })),
+    promptHints,
+  });
+}
+
+/**
+ * GEN-17: Verpackt die aus einem WorkspaceInventoryBundle abgeleiteten maschinenlesbaren
+ * Admin-Provisioning-Vorlagen (`provisioning/*`) als 100 % In-Memory-ZIP-Blob.
+ */
+export async function exportInventoryProvisioningZipBlob(
+  bundle: WorkspaceInventoryBundle,
+  options?: {
+    defaultLanguage?: string;
+    targetDivision?: string;
+    audioBindingMode?: AudioBindingMode;
+  }
+): Promise<Blob> {
+  const zip = new JSZip();
+  const provisioning = buildInventoryProvisioningExport(bundle, options);
+  if (provisioning && provisioning.manifest.artifacts.length > 0) {
+    for (const [relPath, content] of Object.entries(provisioning.files)) {
+      zip.file(relPath, redactPotentialSecrets(content));
+    }
+    zip.file(
+      'README.md',
+      [
+        '# Genesys Cloud Admin-Provisioning-Vorlagen (Vorbereitend)',
+        '',
+        `- **Erzeugt am:** ${provisioning.manifest.generatedAt}`,
+        `- **Quelle:** ${provisioning.manifest.sourceMode}`,
+        `- **Artefakte:** ${provisioning.manifest.counts.totalArtifacts} Dateien (Index: \`provisioning/provisioning-manifest.json\`)`,
+        '',
+        '> **Hinweis:** Alle enthaltenen JSON- und CSV-Dateien sind vorbereitende Vorlagen/Skeletons (`productionProvisioningReady: false`). Sämtliche `<PLACEHOLDER>`-Werte und Zielorg-IDs müssen vor dem Import in Genesys Cloud Admin gepflegt und geprüft werden.',
+      ].join('\n')
+    );
+  } else {
+    zip.file(
+      'README.md',
+      '# Genesys Cloud Admin-Provisioning-Vorlagen\n\nKeine Admin-Objekte im Inventar erkannt.'
+    );
+  }
+  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+}
+
+/**
+ * GEN-18: Verpackt die aus FlowIR abgeleitete UAT-Pfadmatrix (JSON + CSV) sowie
+ * optionale vorbereitende Reporting-Hinweise (`addFlowMilestone` / `setFlowOutcome`)
+ * als 100 % In-Memory-ZIP-Blob.
+ */
+export async function exportUatAndReportingZipBlob(
+  translation: GenesysWorkspaceTranslation,
+  options?: { maxPathsPerFlow?: number }
+): Promise<Blob> {
+  const zip = new JSZip();
+  const uatBundle: GenesysWorkspaceUatAndReportingBundle = buildGenesysUatAndReportingExport(
+    translation,
+    options
+  );
+  for (const [relPath, content] of Object.entries(uatBundle.files)) {
+    zip.file(relPath, redactPotentialSecrets(content));
+  }
+  zip.file(
+    'README.md',
+    [
+      '# Genesys Cloud UAT-Pfadmatrix & optionale IVR-Reporting-Hinweise',
+      '',
+      `- **Erzeugt am:** ${uatBundle.generatedAt}`,
+      `- **Flows:** ${uatBundle.counts.totalFlows}`,
+      `- **UAT-Testpfade:** ${uatBundle.counts.totalUatPaths} (davon generische technische Fallbacks: ${uatBundle.counts.genericFallbackPaths} · Pfade mit Findings: ${uatBundle.counts.pathsWithFindings})`,
+      `- **Optionale Reporting-Hinweise:** ${uatBundle.counts.milestoneHintCount} Milestone-Kandidaten (\`addFlowMilestone\`) · ${uatBundle.counts.outcomeHintCount} Outcome-Kandidaten (\`setFlowOutcome\`)`,
+      '',
+      '> **Hinweis:** Alle Dateien sind optionale technische Vorbereitungs- und Abnahmehilfen (`productionKpiConfigured: false`). Fachliche KPI-Bezeichnungen und Success/Failure-Bewertungen müssen vor einer Aktivierung in Genesys Cloud Admin festgelegt werden.',
+    ].join('\n')
+  );
+  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }
 
 // Re-export sheet blob helper if callers build custom sheets
@@ -5069,6 +5476,8 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
           gScripts.forEach(function(gs) {
             const odd = (rIdx++) % 2 === 1;
             const bs = odd ? OH_S.BODY_ODD : OH_S.BODY_EVEN;
+            const yamlCol = gs.inQueueArchyFilename ? (gs.archyFilename + ' (+ ' + gs.inQueueArchyFilename + ')') : gs.archyFilename;
+            const yamlStCol = (gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler')) + (gs.inQueueArchyFilename ? (' (In-Queue: ' + (gs.inQueueYamlValid === false ? ((gs.inQueueYamlErrorCount || 0) + ' Fehler') : 'Valide') + ')') : '');
             rows.push({
               height: 23,
               cells: [
@@ -5077,8 +5486,8 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
                 { value: invSafeCell(gs.scriptName), style: bs },
                 { value: invSafeCell(gs.fileName), style: bs },
                 { value: invFormatEffortLevel(gs.readiness), style: invStatusStyle(gs.readiness) },
-                { value: invSafeCell(gs.archyFilename), style: bs },
-                { value: gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' YAML-Fehler'), style: gs.yamlValid ? OH_S.DAY_OPEN : OH_S.DAY_CLOSED },
+                { value: invSafeCell(yamlCol), style: bs },
+                { value: yamlStCol, style: gs.yamlValid ? OH_S.DAY_OPEN : OH_S.DAY_CLOSED },
                 { value: (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR-Befunde', style: bs },
                 { value: (gs.actionCount || 0) + ' Aktionen · ' + (gs.skillsetCount || 0) + ' Skillsets', style: bs },
                 { value: '', style: bs },
@@ -5304,7 +5713,9 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
       } else if (mode === 'genesys') {
         lines.push(['Bereich', 'Skript-Nr.', 'Skript-Name', 'Quelldatei', 'Migrationsaufwand / Zieltyp', 'Archy-YAML / Zielname', 'YAML-Status / Variable', 'Befunde / Boolean-Var', 'Aktionen / Section', 'Zeile', 'Gründe / Ausdruck'].map(csvCell).join(';'));
         ((bundle.genesysMigration && bundle.genesysMigration.scripts) || []).forEach(function(gs) {
-          lines.push(['Genesys Skript-Migrationsaufwand', gs.scriptNumber, gs.scriptName, gs.fileName, invFormatEffortLevel(gs.readiness), gs.archyFilename, gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' Fehler'), (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR', (gs.actionCount || 0) + ' Aktionen', '', (gs.readinessReasons || []).join(' | ')].map(csvCell).join(';'));
+          const yamlCol = gs.inQueueArchyFilename ? (gs.archyFilename + ' (+ ' + gs.inQueueArchyFilename + ')') : gs.archyFilename;
+          const yamlStCol = (gs.yamlValid ? 'Valide' : ((gs.yamlErrorCount || 0) + ' Fehler')) + (gs.inQueueArchyFilename ? (' (In-Queue: ' + (gs.inQueueYamlValid === false ? ((gs.inQueueYamlErrorCount || 0) + ' Fehler') : 'Valide') + ')') : '');
+          lines.push(['Genesys Skript-Migrationsaufwand', gs.scriptNumber, gs.scriptName, gs.fileName, invFormatEffortLevel(gs.readiness), yamlCol, yamlStCol, (gs.warningCount || 0) + ' Warnungen · ' + (gs.irFindingCount || 0) + ' IR', (gs.actionCount || 0) + ' Aktionen', '', (gs.readinessReasons || []).join(' | ')].map(csvCell).join(';'));
         });
         (bundle.holidayDbRecords || []).forEach(function(hl) {
           lines.push(['Holiday-DB', hl.scriptNumber, hl.scriptName, hl.fileName, (hl.lookupTargetLabel || hl.lookupTarget) + ' (' + (hl.statusLabel || hl.status) + ')', hl.targetName, hl.variableName, hl.booleanVarName, hl.section, hl.lineNumber, hl.originalExpression].map(csvCell).join(';'));
@@ -5358,10 +5769,570 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
       setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
     }
 
+    function buildOfflineProvisioningFilesFromAdminPrereq(adminPrereq, generatedAt) {
+      if (!adminPrereq || !Array.isArray(adminPrereq.adminChecklist) || !adminPrereq.adminChecklist.length) {
+        return { files: {}, artifactCount: 0, counts: null };
+      }
+      const PLACEHOLDERS = {
+        DIVISION: '<TARGET_DIVISION>',
+        QUEUE_ID: '<QUEUE_UUID>',
+        INTEGRATION_ID: '<INTEGRATION_NAME_OR_ID>',
+        CREDENTIAL_REF: '<SECRET_REF_IN_GENESYS_ADMIN>',
+        TIMEZONE: '<IANA_TIMEZONE_E_G_EUROPE_BERLIN>',
+        HOLIDAY_DATE: '<YYYY-MM-DD>',
+        HOLIDAY_LABEL: '<HOLIDAY_LABEL_PLACEHOLDER>',
+        LOOKUP_KEY: '<LOOKUP_KEY_PLACEHOLDER>',
+        LOOKUP_VALUE: '<VALUE_PLACEHOLDER>',
+        DEFAULT_INQUEUE_FLOW: '<DEFAULT_INQUEUE_CALL_FLOW>',
+        EMERGENCY_FLOW: '<EMERGENCY_CALL_FLOW_NAME>',
+        AUDIO_FILE_PATTERN: 'audio/<PROMPT_SLUG>.wav'
+      };
+      const toSlug = function(raw, fallback) {
+        const cleaned = String(raw || '').trim().replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^_+|_+$/g, '');
+        return cleaned || fallback || 'item';
+      };
+      const escCsv = function(raw) {
+        const str = String(raw == null ? '' : raw);
+        return /[",\\r\\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+      };
+      const splitDa = function(raw) {
+        const t = String(raw || '').trim();
+        const idx = t.indexOf('/');
+        if (idx > 0 && idx < t.length - 1) {
+          return { category: t.slice(0, idx).trim(), actionName: t.slice(idx + 1).trim() };
+        }
+        return { category: '<DATA_ACTION_CATEGORY>', actionName: t || '<DATA_ACTION_NAME>' };
+      };
+      const defaultLanguage = (adminPrereq.defaultLanguage || 'de-de').trim() || 'de-de';
+      const targetDivision = (adminPrereq.targetDivision || '').trim() || PLACEHOLDERS.DIVISION;
+      const audioBindingMode = adminPrereq.audioBindingMode || 'tts_placeholder';
+      const checklist = adminPrereq.adminChecklist;
+      const baseHeader = {
+        schemaVersion: '1.0',
+        artifactKind: 'preparatory_provisioning_template',
+        productionProvisioningReady: false,
+        generatedAt: generatedAt || adminPrereq.generatedAt || '',
+        disclaimer: 'Vorbereitende Provisioning-Vorlage (Template/Skeleton) aus statischer Avaya-Analyse. Keine direkte Produktivprovisionierung — alle <PLACEHOLDER>-Werte und Zielorg-IDs muessen vor dem Import gegen die Genesys-Cloud-Zielorganisation gepflegt und geprueft werden.'
+      };
+      const byType = function(t) { return checklist.filter(function(c) { return c && c.objectType === t; }); };
+      const queueItems = byType('Queue');
+      const skillItems = byType('Skill & Bullseye');
+      const promptItems = byType('Audio Prompt');
+      const scheduleGroupItems = byType('Schedule Group');
+      const emergencyGroupItems = byType('Emergency Group');
+      const dataActionItems = byType('Data Action');
+      const dataTableItems = byType('Data Table');
+      const inQueueItems = byType('In-Queue Call Flow');
+      const commonModuleItems = byType('Common Module');
+      const outFiles = {};
+      const artifacts = [];
+
+      if (promptItems.length > 0) {
+        const p = 'provisioning/prompt-upload-manifest.json';
+        outFiles[p] = JSON.stringify(Object.assign({}, baseHeader, {
+          manifestType: 'prompt_upload_manifest',
+          defaultLanguage: defaultLanguage,
+          prompts: promptItems.map(function(item) {
+            const slug = toSlug(item.name, 'prompt');
+            return {
+              promptSlug: item.name,
+              avayaSourceNames: [item.name],
+              languages: [defaultLanguage],
+              audioBindingMode: audioBindingMode,
+              audioFilePlaceholder: 'audio/' + slug + '.wav',
+              ttsFallbackPlaceholder: 'Prompt: ' + item.name,
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              status: 'template_placeholder',
+              actionNote: item.actionNote || ''
+            };
+          })
+        }), null, 2);
+        artifacts.push({ path: p, format: 'json', category: 'prompts', itemCount: promptItems.length, description: 'Maschinenlesbares Prompt-Upload-Manifest (Slugs, Sprachen, Audio-Dateipfad-Platzhalter)' });
+      }
+      if (queueItems.length > 0 || skillItems.length > 0 || inQueueItems.length > 0 || commonModuleItems.length > 0) {
+        const p = 'provisioning/queues-skills-template.json';
+        outFiles[p] = JSON.stringify(Object.assign({}, baseHeader, {
+          templateType: 'queues_skills_skeleton',
+          division: targetDivision,
+          queues: queueItems.map(function(item) {
+            const pf = [];
+            if (targetDivision === PLACEHOLDERS.DIVISION) pf.push('division');
+            pf.push('inQueueFlowRef');
+            return {
+              queueName: item.name,
+              division: targetDivision,
+              inQueueFlowRef: PLACEHOLDERS.DEFAULT_INQUEUE_FLOW,
+              bullseyeEnabled: /bullseye/i.test(item.actionNote || ''),
+              associatedSkills: [],
+              supportsCallback: /callback/i.test(item.actionNote || ''),
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || '',
+              placeholderFields: pf
+            };
+          }),
+          skills: skillItems.map(function(item) {
+            return {
+              skillName: item.name,
+              usedByQueues: [],
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || ''
+            };
+          }),
+          inQueueCompanionFlows: inQueueItems.map(function(item) {
+            return {
+              flowName: item.name,
+              archyFilename: item.name + '.yaml',
+              flowType: 'inqueueCall',
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || ''
+            };
+          }),
+          commonModules: commonModuleItems.map(function(item) {
+            return {
+              flowName: item.name,
+              archyFilename: item.name + '.yaml',
+              flowType: 'commonModule',
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || ''
+            };
+          })
+        }), null, 2);
+        artifacts.push({ path: p, format: 'json', category: 'queues_skills', itemCount: queueItems.length + skillItems.length + inQueueItems.length + commonModuleItems.length, description: 'Vorbereitendes Skeleton fuer ACD-Queues, Skills/Bullseye, In-Queue Begleit-Flows und Common Modules' });
+      }
+      if (scheduleGroupItems.length > 0 || emergencyGroupItems.length > 0) {
+        const p = 'provisioning/schedules-emergency-template.json';
+        outFiles[p] = JSON.stringify(Object.assign({}, baseHeader, {
+          templateType: 'schedules_emergency_skeleton',
+          division: targetDivision,
+          scheduleGroups: scheduleGroupItems.map(function(item) {
+            const slug = toSlug(item.name, 'ScheduleGroup');
+            const pf = ['timezone', 'openSchedules', 'closedSchedules', 'holidaySchedules'];
+            if (targetDivision === PLACEHOLDERS.DIVISION) pf.unshift('division');
+            return {
+              scheduleGroupName: item.name,
+              division: targetDivision,
+              timezone: PLACEHOLDERS.TIMEZONE,
+              openSchedules: [slug + '_Open_Schedule'],
+              closedSchedules: [slug + '_Closed_Schedule'],
+              holidaySchedules: [slug + '_Holiday_Schedule'],
+              avayaScheduleHints: [],
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || '',
+              placeholderFields: pf
+            };
+          }),
+          emergencyGroups: emergencyGroupItems.map(function(item) {
+            const pf = ['emergencyCallFlowRef'];
+            if (targetDivision === PLACEHOLDERS.DIVISION) pf.unshift('division');
+            return {
+              emergencyGroupName: item.name,
+              division: targetDivision,
+              enabledByDefault: false,
+              emergencyCallFlowRef: PLACEHOLDERS.EMERGENCY_FLOW,
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || '',
+              placeholderFields: pf
+            };
+          })
+        }), null, 2);
+        artifacts.push({ path: p, format: 'json', category: 'schedules_emergency', itemCount: scheduleGroupItems.length + emergencyGroupItems.length, description: 'Vorbereitendes Skeleton fuer Schedule Groups und Emergency Groups' });
+      }
+      if (dataActionItems.length > 0) {
+        const p = 'provisioning/data-actions-template.json';
+        outFiles[p] = JSON.stringify(Object.assign({}, baseHeader, {
+          templateType: 'data_actions_skeleton',
+          dataActions: dataActionItems.map(function(item) {
+            const sp = splitDa(item.name);
+            const isHoliday = /holiday|feiertag/i.test(sp.category) || /holiday|feiertag/i.test(sp.actionName);
+            const isQueueObs = sp.category === 'Genesys_Cloud_Data_Actions' || /queue_observation|estimated_wait/i.test(sp.actionName);
+            return {
+              category: sp.category,
+              actionName: sp.actionName,
+              integrationPlaceholder: PLACEHOLDERS.INTEGRATION_ID,
+              credentialPlaceholder: PLACEHOLDERS.CREDENTIAL_REF,
+              failOpenRecommended: isHoliday,
+              contractSkeleton: {
+                inputProperties: isHoliday
+                  ? [{ name: 'date', type: 'string', placeholder: PLACEHOLDERS.HOLIDAY_DATE }]
+                  : isQueueObs
+                    ? [{ name: 'queueId', type: 'string', placeholder: PLACEHOLDERS.QUEUE_ID }]
+                    : [{ name: '<INPUT_PARAM_NAME>', type: 'string', placeholder: '<INPUT_VALUE_OR_EXPRESSION>' }],
+                outputProperties: isHoliday
+                  ? [{ name: 'isHoliday', type: 'boolean', placeholder: 'Flow.IsExternalHolidayToday' }]
+                  : isQueueObs
+                    ? [{ name: 'oOnQueueUsers', type: 'integer', placeholder: 'Task.OnQueueAgents' }]
+                    : [{ name: '<OUTPUT_FIELD_NAME>', type: 'string', placeholder: '<FLOW_OR_TASK_VARIABLE>' }]
+              },
+              usedByScripts: Array.isArray(item.usedByScripts) ? item.usedByScripts.slice() : [],
+              requiredBeforePublish: Boolean(item.requiredBeforePublish),
+              actionNote: item.actionNote || '',
+              securityNote: 'Keine Zugangsdaten/API-Keys im Flow oder Template hinterlegen — Authentifizierung ausschliesslich ueber Genesys Cloud Integration Credentials.',
+              placeholderFields: ['integrationPlaceholder', 'credentialPlaceholder']
+            };
+          })
+        }), null, 2);
+        artifacts.push({ path: p, format: 'json', category: 'data_actions', itemCount: dataActionItems.length, description: 'Vorbereitendes Data-Action-Contract-Skeleton (ohne Secrets, mit Integrations-Platzhaltern)' });
+      }
+      const usedDtSlugs = {};
+      dataTableItems.forEach(function(item) {
+        let dtSlug = toSlug(item.name, 'DataTable');
+        let n = 2;
+        while (usedDtSlugs[dtSlug.toLowerCase()]) {
+          dtSlug = toSlug(item.name, 'DataTable') + '_' + n;
+          n += 1;
+        }
+        usedDtSlugs[dtSlug.toLowerCase()] = true;
+        const isHoliday = /holiday|feiertag/i.test(item.name) || /feiertag/i.test(item.actionNote || '');
+        const rows = isHoliday
+          ? [
+              ['key', 'is_holiday', 'description', 'avaya_source_variable'],
+              [PLACEHOLDERS.HOLIDAY_DATE, 'true', PLACEHOLDERS.HOLIDAY_LABEL, '<AVAYA_HOLIDAY_VAR>']
+            ]
+          : [
+              ['key', 'value', 'notes'],
+              [PLACEHOLDERS.LOOKUP_KEY, PLACEHOLDERS.LOOKUP_VALUE, 'Template-Eintrag — vor Genesys Data-Table-Import durch produktive Werte ersetzen']
+            ];
+        const p = 'provisioning/data-tables/' + dtSlug + '.template.csv';
+        outFiles[p] = rows.map(function(r) { return r.map(escCsv).join(','); }).join('\\n');
+        artifacts.push({ path: p, format: 'csv', category: 'data_table_csv', itemCount: 1, description: 'Data-Table-CSV-Vorlage fuer "' + item.name + '"' });
+      });
+
+      const counts = {
+        totalArtifacts: artifacts.length > 0 ? artifacts.length + 1 : 0,
+        queues: queueItems.length,
+        skills: skillItems.length,
+        prompts: promptItems.length,
+        scheduleGroups: scheduleGroupItems.length,
+        emergencyGroups: emergencyGroupItems.length,
+        dataActions: dataActionItems.length,
+        dataTables: dataTableItems.length,
+        inQueueFlows: inQueueItems.length,
+        commonModules: commonModuleItems.length
+      };
+      if (artifacts.length > 0) {
+        outFiles['provisioning/provisioning-manifest.json'] = JSON.stringify(Object.assign({}, baseHeader, {
+          manifestType: 'admin_provisioning_bundle_index',
+          sourceMode: adminPrereq.mode || 'strict-review',
+          defaultLanguage: defaultLanguage,
+          targetDivision: targetDivision,
+          audioBindingMode: audioBindingMode,
+          placeholders: PLACEHOLDERS,
+          counts: counts,
+          artifacts: [
+            { path: 'provisioning/provisioning-manifest.json', format: 'json', category: 'manifest', itemCount: artifacts.length, description: 'Index aller erzeugten vorbereitenden Admin-Provisioning-Vorlagen' }
+          ].concat(artifacts)
+        }), null, 2);
+      }
+      return { files: outFiles, artifactCount: counts.totalArtifacts, counts: counts };
+    }
+
+    function buildOfflineUatAndReportingFilesFromScripts(scripts, generatedAt) {
+      const parsedIrs = [];
+      (scripts || []).forEach(function(s) {
+        if (!s) return;
+        let ir = s.flowIR || null;
+        if (!ir && s.flowIrJson) {
+          try { ir = JSON.parse(s.flowIrJson); } catch (e) { ir = null; }
+        }
+        if (ir && ir.meta && Array.isArray(ir.nodes)) parsedIrs.push(ir);
+      });
+      if (!parsedIrs.length) {
+        return { files: {}, counts: { totalFlows: 0, totalUatPaths: 0, genericFallbackPaths: 0, pathsWithFindings: 0, milestoneHintCount: 0, outcomeHintCount: 0 } };
+      }
+      const PLACEHOLDERS = {
+        MILESTONE_KPI_NAME: '<BUSINESS_MILESTONE_NAME_TBD>',
+        OUTCOME_KPI_NAME: '<BUSINESS_OUTCOME_NAME_TBD>',
+        OUTCOME_VALUE: '<SUCCESS_OR_FAILURE_PER_KPI_SPEC>'
+      };
+      const UNCERTAIN_CODES = {
+        DUMMY_CONDITION: true,
+        MISSING_CONDITION_SOURCE: true,
+        SWITCH_WITHOUT_SOURCE: true,
+        UNRESOLVED_TRANSFER_TARGET: true,
+        UNSTRUCTURED_GOTO_CYCLE: true,
+        EMPTY_BRANCH: true
+      };
+      const toSlug = function(raw, fallback) {
+        const c = String(raw || '').trim().replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+        return c || fallback || 'Flow';
+      };
+      const escCsv = function(raw) {
+        const str = String(raw == null ? '' : raw);
+        return /[",\\r\\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+      };
+      const matrices = [];
+      const reportingPlans = [];
+      const csvRows = [[
+        'path_id', 'flow_id', 'source_script', 'target_flow_type', 'trigger',
+        'conditions_and_inputs', 'expected_outcome_kind', 'expected_target',
+        'expected_outcome_summary', 'relevant_findings', 'generic_technical_fallback', 'test_status'
+      ]];
+
+      parsedIrs.forEach(function(ir) {
+        const flowId = (ir.meta && ir.meta.flowId) || 'Flow';
+        const flowSlug = toSlug(flowId, 'Flow');
+        const sourceScript = (ir.meta && ir.meta.sourceScript) || flowId;
+        const targetFlowType = (ir.meta && ir.meta.targetFlowType) || 'inboundCall';
+        const nodeById = {};
+        (ir.nodes || []).forEach(function(n) { nodeById[n.id] = n; });
+        const outById = {};
+        (ir.transitions || []).forEach(function(tr) {
+          if (!outById[tr.from]) outById[tr.from] = [];
+          outById[tr.from].push(tr);
+        });
+        const findingsByNode = {};
+        const globalFindings = [];
+        (ir.findings || []).forEach(function(f) {
+          if (f.nodeId) {
+            if (!findingsByNode[f.nodeId]) findingsByNode[f.nodeId] = [];
+            findingsByNode[f.nodeId].push(f);
+          } else if (f.severity === 'ERROR' || f.requiresBusinessReview) {
+            globalFindings.push(f);
+          }
+        });
+        const entryNode = nodeById[ir.meta.entryNodeId] || (ir.nodes || []).find(function(n) { return n.kind === 'entry'; }) || ir.nodes[0];
+        const trigger = (targetFlowType === 'commonModule' ? 'Common Module Aufruf (' : targetFlowType === 'inqueueCall' ? 'In-Queue Call Entry (' : 'Inbound Call Entry (') + ((entryNode && entryNode.name) || 'Entry') + ')';
+        const maxPaths = 64;
+        const paths = [];
+        let truncated = false;
+
+        const describeCond = function(node, tr) {
+          const t = tr.type;
+          if (t === 'unconditional' || t === 'terminal') return null;
+          if (node.kind === 'decision') {
+            const expr = (node.condition && (node.condition.expr || node.condition.sourceExpr)) || node.name;
+            return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expression: expr, expectedBranch: (t === 'whenTrue' ? 'Bedingung erfuellt (Yes): ' : 'Bedingung nicht erfuellt (No): ') + expr };
+          }
+          if (node.kind === 'switch') {
+            const expr = (node.expression && node.expression.expr) || (node.parameters && node.parameters.variable) || node.name;
+            return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expression: expr, matchValue: tr.matchValue, expectedBranch: t === 'case' ? ('Switch (' + expr + ') == "' + (tr.matchValue || '') + '"') : ('Switch (' + expr + ') -> Default-Zweig') };
+          }
+          if (node.kind === 'scheduleCheck') {
+            const sg = (node.parameters && node.parameters.scheduleGroup) || node.name;
+            const st = t === 'open' ? 'Open (Geoeffnet)' : t === 'holiday' ? 'Holiday (Feiertag)' : 'Closed (Geschlossen)';
+            return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expression: sg, expectedBranch: 'Schedule Group "' + sg + '": ' + st };
+          }
+          if (node.kind === 'collectInput') {
+            const v = (node.parameters && node.parameters.targetVariable) || 'collectedDigits';
+            const st = t === 'success' ? 'Gueltige Eingabe (Success)' : t === 'timeout' ? 'Keine Eingabe (Timeout)' : 'Ungueltige Eingabe (NoMatch/Failure)';
+            return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expression: v, expectedBranch: 'DTMF-Eingabe (' + v + '): ' + st };
+          }
+          if (node.kind === 'dataAction') {
+            const act = (node.integration && node.integration.targetAction) || node.name;
+            return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expression: act, expectedBranch: 'Data Action "' + act + '": ' + t };
+          }
+          return { nodeId: node.id, nodeKind: node.kind, nodeName: node.name, transitionType: t, expectedBranch: node.name + ': ' + t };
+        };
+
+        const finalize = function(nodeIds, conds, forcedLoop) {
+          if (paths.length >= maxPaths) { truncated = true; return; }
+          const eff = nodeIds.map(function(id) { return nodeById[id]; }).filter(function(n) { return n && n.kind !== 'entry' && n.kind !== 'terminal'; });
+          const last = eff[eff.length - 1];
+          let kind = 'openEnd';
+          let target = last ? last.name : 'Unbekannter Endpunkt';
+          let summary = 'Pfad endet technisch offen';
+          let uncertain = false;
+          if (forcedLoop) {
+            kind = 'loopTruncated';
+            summary = 'Zyklus-/Schleifen-Ruecksprung begrenzt';
+            uncertain = true;
+          } else if (last && last.kind === 'transfer') {
+            kind = last.actionType === 'transferToNumber' ? 'transferToNumber' : last.actionType === 'transferToVoicemail' ? 'transferToVoicemail' : 'transferToAcd';
+            target = (last.parameters && last.parameters.target) || last.name;
+            summary = 'Transfer (' + kind + ') -> "' + target + '"';
+            if (last.resolvedTargetType === 'unresolved') uncertain = true;
+          } else if (last && last.kind === 'disconnect') {
+            kind = 'disconnect';
+            target = 'Disconnect (' + ((last.parameters && last.parameters.reason) || 'normal') + ')';
+            summary = 'Anruf beenden (' + target + ')';
+          } else if (last && last.kind === 'action' && last.actionType === 'createCallback') {
+            kind = 'createCallback';
+            target = (last.parameters && last.parameters.target) || last.name;
+            summary = 'Callback -> "' + target + '"';
+          } else if (last && last.kind === 'invokeCommonModule') {
+            kind = 'invokeCommonModule';
+            target = (last.parameters && last.parameters.moduleName) || last.name;
+            summary = 'Common Module -> "' + target + '"';
+          } else if (last && last.kind === 'invokeSubflow') {
+            kind = 'invokeSubflow';
+            target = (last.parameters && last.parameters.target) || last.name;
+            summary = 'Subflow -> "' + target + '"';
+          } else if (targetFlowType === 'commonModule') {
+            kind = 'endTask';
+            target = 'Return (' + flowId + ')';
+            summary = 'Common Module Return (endTask)';
+          } else {
+            uncertain = true;
+          }
+          const fCodesMap = {};
+          const fList = [];
+          nodeIds.forEach(function(nid) {
+            (findingsByNode[nid] || []).forEach(function(f) {
+              if (!fCodesMap[f.code]) { fCodesMap[f.code] = true; fList.push({ code: f.code, severity: f.severity, message: f.message, nodeId: f.nodeId }); }
+              if (UNCERTAIN_CODES[f.code]) uncertain = true;
+            });
+          });
+          globalFindings.forEach(function(gf) {
+            if (!fCodesMap[gf.code]) { fCodesMap[gf.code] = true; fList.push({ code: gf.code, severity: gf.severity, message: gf.message }); }
+            if (UNCERTAIN_CODES[gf.code]) uncertain = true;
+          });
+          const fCodes = Object.keys(fCodesMap);
+          const condSummary = conds.length ? conds.map(function(c) { return c.expectedBranch; }).join(' ; ') : 'Direkter Standardpfad ohne Verzweigung (generischer technischer Smoke-Test)';
+          const idxStr = String(paths.length + 1).padStart(2, '0');
+          const tc = {
+            pathId: 'UAT-' + flowSlug + '-' + idxStr,
+            flowId: flowId,
+            sourceScript: sourceScript,
+            targetFlowType: targetFlowType,
+            trigger: trigger,
+            entryNodeId: (entryNode && entryNode.id) || 'entry',
+            conditionsAndInputs: conds,
+            conditionsSummary: condSummary,
+            traversedNodeIds: nodeIds.slice(),
+            expectedOutcomeKind: kind,
+            expectedTarget: target,
+            expectedOutcomeSummary: summary,
+            relevantFindingCodes: fCodes,
+            relevantFindings: fList,
+            isGenericTechnicalFallback: uncertain,
+            testStatus: (uncertain || fList.some(function(x) { return x.severity === 'ERROR'; })) ? 'requires_finding_clarification' : 'ready_for_uat_review'
+          };
+          paths.push(tc);
+          csvRows.push([
+            tc.pathId, tc.flowId, tc.sourceScript, tc.targetFlowType, tc.trigger,
+            tc.conditionsSummary, tc.expectedOutcomeKind, tc.expectedTarget,
+            tc.expectedOutcomeSummary, tc.relevantFindingCodes.join(' | '),
+            tc.isGenericTechnicalFallback ? 'true' : 'false', tc.testStatus
+          ]);
+        };
+
+        const dfs = function(curId, visited, pNodes, conds, depth) {
+          if (paths.length >= maxPaths) { truncated = true; return; }
+          const node = nodeById[curId];
+          if (!node) { finalize(pNodes, conds, false); return; }
+          if (depth > 80) { finalize(pNodes, conds, true); return; }
+          const nextNodes = pNodes.concat([curId]);
+          const outs = outById[curId] || [];
+          if (node.kind === 'terminal' || node.terminal || !outs.length) {
+            finalize(nextNodes, conds, false);
+            return;
+          }
+          const nextVisited = Object.assign({}, visited);
+          nextVisited[curId] = true;
+          outs.forEach(function(tr) {
+            if (paths.length >= maxPaths) { truncated = true; return; }
+            const cs = describeCond(node, tr);
+            const nextConds = cs ? conds.concat([cs]) : conds;
+            if (nextVisited[tr.to]) { finalize(nextNodes, nextConds, true); return; }
+            dfs(tr.to, nextVisited, nextNodes, nextConds, depth + 1);
+          });
+        };
+        if (entryNode) dfs(entryNode.id, {}, [], [], 0); else finalize([], [], false);
+
+        matrices.push({
+          schemaVersion: '1.0',
+          artifactKind: 'flowir_uat_path_matrix',
+          flowId: flowId,
+          sourceScript: sourceScript,
+          targetFlowType: targetFlowType,
+          maxPathsLimit: maxPaths,
+          truncatedByPathLimit: truncated,
+          totalPaths: paths.length,
+          genericFallbackCount: paths.filter(function(p) { return p.isGenericTechnicalFallback; }).length,
+          pathsWithFindingsCount: paths.filter(function(p) { return p.relevantFindings.length > 0; }).length,
+          paths: paths
+        });
+
+        const milestoneHints = [];
+        const outcomeHints = [];
+        (ir.nodes || []).forEach(function(n, idx) {
+          if (n.kind === 'entry' || n.kind === 'scheduleCheck' || n.kind === 'collectInput' || n.kind === 'dataAction' || n.kind === 'transfer') {
+            milestoneHints.push({
+              milestoneSlug: 'MS_' + flowSlug + '_' + toSlug(n.kind, 'Node') + '_' + (idx + 1),
+              archyAction: 'addFlowMilestone',
+              optionalPreparatoryHint: true,
+              anchorNodeId: n.id,
+              anchorNodeKind: n.kind,
+              anchorNodeName: n.name,
+              placement: (n.kind === 'scheduleCheck' || n.kind === 'transfer') ? 'before_node' : 'after_node',
+              kpiPlaceholder: PLACEHOLDERS.MILESTONE_KPI_NAME
+            });
+          }
+          if (n.kind === 'transfer' || n.kind === 'disconnect' || (n.kind === 'action' && n.actionType === 'createCallback')) {
+            outcomeHints.push({
+              outcomeSlug: 'OUT_' + flowSlug + '_' + toSlug(n.actionType || n.kind, 'Exit') + '_' + (idx + 1),
+              archyAction: 'setFlowOutcome',
+              optionalPreparatoryHint: true,
+              terminalNodeId: n.id,
+              terminalNodeName: n.name,
+              expectedOutcomeKind: n.actionType || n.kind,
+              suggestedValuePlaceholder: PLACEHOLDERS.OUTCOME_VALUE,
+              kpiPlaceholder: PLACEHOLDERS.OUTCOME_KPI_NAME
+            });
+          }
+        });
+        reportingPlans.push({
+          schemaVersion: '1.0',
+          artifactKind: 'optional_preparatory_reporting_hints',
+          productionKpiConfigured: false,
+          autoEmittedInArchyYaml: false,
+          flowId: flowId,
+          sourceScript: sourceScript,
+          targetFlowType: targetFlowType,
+          supportedInTargetFlowType: targetFlowType === 'inboundCall',
+          milestoneHints: milestoneHints,
+          outcomeHints: outcomeHints
+        });
+      });
+
+      const counts = {
+        totalFlows: matrices.length,
+        totalUatPaths: matrices.reduce(function(a, m) { return a + m.totalPaths; }, 0),
+        genericFallbackPaths: matrices.reduce(function(a, m) { return a + m.genericFallbackCount; }, 0),
+        pathsWithFindings: matrices.reduce(function(a, m) { return a + m.pathsWithFindingsCount; }, 0),
+        milestoneHintCount: reportingPlans.reduce(function(a, r) { return a + r.milestoneHints.length; }, 0),
+        outcomeHintCount: reportingPlans.reduce(function(a, r) { return a + r.outcomeHints.length; }, 0)
+      };
+      const outFiles = {};
+      outFiles['uat-reporting/uat-path-matrix.json'] = JSON.stringify({
+        schemaVersion: '1.0',
+        artifactKind: 'workspace_flowir_uat_path_matrix',
+        generatedAt: generatedAt || '',
+        optionalPreparatoryOnly: true,
+        counts: { totalFlows: counts.totalFlows, totalUatPaths: counts.totalUatPaths, genericFallbackPaths: counts.genericFallbackPaths, pathsWithFindings: counts.pathsWithFindings },
+        flows: matrices
+      }, null, 2);
+      outFiles['uat-reporting/uat-path-matrix.csv'] = csvRows.map(function(r) { return r.map(escCsv).join(','); }).join('\\n');
+      outFiles['uat-reporting/reporting-instrumentation-hints.json'] = JSON.stringify({
+        schemaVersion: '1.0',
+        artifactKind: 'workspace_optional_reporting_hints',
+        generatedAt: generatedAt || '',
+        productionKpiConfigured: false,
+        autoEmittedInArchyYaml: false,
+        placeholders: PLACEHOLDERS,
+        counts: { totalFlows: counts.totalFlows, milestoneHintCount: counts.milestoneHintCount, outcomeHintCount: counts.outcomeHintCount },
+        flows: reportingPlans
+      }, null, 2);
+      return { files: outFiles, counts: counts };
+    }
+
     function downloadGenesysAllYamlsZipFromProfile(profileData, filename) {
       if (!profileData || !Array.isArray(profileData.scripts) || !profileData.scripts.length) return;
       const files = {};
       const usedNames = new Set();
+      let inQueueCompanionCount = 0;
+      const invFormatFlowTypeLabel = function(ft) {
+        if (ft === 'commonModule') return 'Common Module Flow';
+        if (ft === 'inqueueCall') return 'In-Queue Call Flow';
+        return 'Inbound Call Flow';
+      };
       profileData.scripts.forEach(function(s) {
         let baseName = s.cleanName || s.scriptNumber || 'flow';
         let counter = 2;
@@ -5371,6 +6342,12 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         }
         usedNames.add(baseName.toLowerCase());
         files['archy-flows/' + baseName + '.yaml'] = s.archyYaml || '';
+        if (s.inQueueArchyYaml) {
+          files['archy-flows/' + baseName + '_InQueue.yaml'] = s.inQueueArchyYaml;
+          inQueueCompanionCount += 1;
+        } else if (s.inQueueArchyFilename) {
+          inQueueCompanionCount += 1;
+        }
         if (s.flowIrJson) {
           files['migration-graphs/' + baseName + '.graph.json'] = '{"flowIR":' + s.flowIrJson + '}';
         } else if (s.flowIR) {
@@ -5378,6 +6355,17 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         }
       });
       const sum = profileData.summary || {};
+      const adminPrereq = profileData.adminPrerequisites || null;
+      const offlineProvisioning = buildOfflineProvisioningFilesFromAdminPrereq(adminPrereq, profileData.generatedAt || '');
+      const offlineUatReporting = buildOfflineUatAndReportingFilesFromScripts(profileData.scripts, profileData.generatedAt || '');
+      const projOv = profileData.projectOverrides || null;
+      const manualEditCount = profileData.scripts.filter(function(s) { return Boolean(s && s.isManuallyEditedYaml); }).length;
+      const flowTypeOvCount = profileData.scripts.filter(function(s) { return Boolean(s && s.flowTypeOverridden); }).length;
+      const targetOvCount = projOv && projOv.targetClassificationOverrides ? Object.keys(projOv.targetClassificationOverrides).length : 0;
+      const holidayVarOvCount = projOv && projOv.holidayMappingOverrides && projOv.holidayMappingOverrides.variableMappings
+        ? Object.keys(projOv.holidayMappingOverrides.variableMappings).length
+        : 0;
+      const hasAnyOverrides = manualEditCount > 0 || flowTypeOvCount > 0 || targetOvCount > 0 || holidayVarOvCount > 0;
       const readme = [
         '# Genesys Cloud Architect (Archy YAML) Migrations-Paket',
         '',
@@ -5387,19 +6375,63 @@ export function getEmbeddedInventoryAndGenesysZipRuntimeJs(): string {
         '- **Skripte gesamt:** ' + (sum.totalScripts || profileData.scripts.length) +
           ' (Gering: ' + (sum.lowCount || 0) + ' · Mittel: ' + (sum.mediumCount || 0) + ' · Hoch: ' + (sum.highCount || 0) + ')',
         '- **Common Module Kandidaten (>= 3 Aufrufe):** ' + (sum.commonModuleCount || 0),
+        '- **In-Queue Begleit-Flows (\`*_InQueue.yaml\`):** ' + inQueueCompanionCount,
+        '- **Bereinigte Dead Paths (nach terminalen Aktionen):** ' + (sum.totalPrunedDeadPaths || 0),
+        '- **Normalisierte Rufnummern-/CDN-Ziele:** ' + (sum.totalNormalizedTargets || 0),
+        '- **Warnungen:** ' + (sum.totalWarnings || 0) + ' (Rückwärts-GOTO: ' + (sum.backwardGotoScripts || 0) + ' · Multi-Skillset: ' + (sum.multiSkillsetScripts || 0) + ' · Broken Links: ' + (sum.brokenLinks || 0) + ')',
         '- **Archy-YAML-Validierung:** ' + (sum.yamlValidScriptCount || 0) + '/' + (sum.totalScripts || profileData.scripts.length) +
-          ' valide (' + (sum.yamlErrorCount || 0) + ' Schema-Fehler)',
-        '',
-        '| Avaya Datei | Archy YAML | Migrations-Graph (IR) | Migrationsaufwand | YAML-Status | Gründe |',
-        '| --- | --- | --- | --- | --- | --- |'
+          ' valide (' + (sum.yamlErrorCount || 0) + ' Schema-Fehler)'
       ];
+      if (hasAnyOverrides) {
+        readme.push('- **Manuelle Projekt-Overrides:** \`project-overrides.json\` (Manuell bearbeitete YAMLs: ' + manualEditCount + ' · Flow-Typ-Overrides: ' + flowTypeOvCount + ' · Target-Overrides: ' + targetOvCount + ' · Holiday-Variablen-Overrides: ' + holidayVarOvCount + ')');
+      }
+      if (adminPrereq) {
+        const ac = adminPrereq.counts || {};
+        readme.push('- **Admin-Voraussetzungen:** \`admin-prerequisites.json\` (' + (ac.adminObjects || (adminPrereq.adminChecklist ? adminPrereq.adminChecklist.length : 0)) + ' Admin-Objekte · ' + (ac.totalDetected || (adminPrereq.detectedPatterns ? adminPrereq.detectedPatterns.length : 0)) + ' erkannte Architektur-Muster)');
+      }
+      if (offlineProvisioning.artifactCount > 0 && offlineProvisioning.counts) {
+        const pc = offlineProvisioning.counts;
+        readme.push('- **Admin-Provisioning-Vorlagen (vorbereitend):** \`provisioning/provisioning-manifest.json\` (' + pc.totalArtifacts + ' Dateien · Queues: ' + pc.queues + ' · Skills: ' + pc.skills + ' · Prompts: ' + pc.prompts + ' · Schedules/Emergency: ' + (pc.scheduleGroups + pc.emergencyGroups) + ' · Data Actions: ' + pc.dataActions + ' · Data Tables CSV: ' + pc.dataTables + ')');
+      }
+      if (offlineUatReporting.counts.totalFlows > 0) {
+        const uc = offlineUatReporting.counts;
+        readme.push('- **UAT-Pfadmatrix & optionale Reporting-Hinweise:** \`uat-reporting/uat-path-matrix.csv\`, \`uat-reporting/uat-path-matrix.json\`, \`uat-reporting/reporting-instrumentation-hints.json\` (' + uc.totalUatPaths + ' UAT-Pfade · ' + uc.genericFallbackPaths + ' generische technische Fallbacks · ' + uc.milestoneHintCount + ' Milestone-Hinweise · ' + uc.outcomeHintCount + ' Outcome-Hinweise)');
+      }
+      readme.push('');
+      readme.push('| Avaya Datei | Ziel-Flow-Typ | Archy YAML | In-Queue Begleit-Flow | Migrations-Graph (IR) | Migrationsaufwand | YAML-Status | Branches | Dead Paths | Gründe |');
+      readme.push('| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | --- |');
       profileData.scripts.forEach(function(s) {
-        const ySt = s.yamlValid ? 'Valide' : ((s.yamlErrorCount || 0) + ' Fehler');
-        readme.push('| \`' + (s.fileName || '') + '\` | \`archy-flows/' + (s.archyFilename || '') + '\` | \`migration-graphs/' + (s.cleanName || '') + '.graph.json\` | **' + invFormatEffortLevel(s.readiness || 'LOW') + '** | ' + ySt + ' | ' + ((s.readinessReasons || []).join('; ')) + ' |');
+        const totalErrs = s.yamlErrorCount || 0;
+        const baseYSt = (s.yamlValid && totalErrs === 0) ? 'Valide' : (totalErrs + ' Fehler');
+        const ySt = s.isManuallyEditedYaml ? (baseYSt + ' (**Manuell bearbeitet**)') : baseYSt;
+        const baseFlowTypeLabel = invFormatFlowTypeLabel(s.targetFlowType);
+        const flowTypeLabel = s.flowTypeOverridden ? (baseFlowTypeLabel + ' (Override)') : baseFlowTypeLabel;
+        const inqSt = s.inQueueArchyFilename
+          ? ('\`archy-flows/' + s.inQueueArchyFilename + '\` (' + (s.inQueueYamlValid === false ? ((s.inQueueYamlErrorCount || 0) + ' Fehler') : 'Valide') + ')')
+          : '—';
+        const branchesCell = s.branchNodeCount != null ? String(s.branchNodeCount) : '—';
+        const deadPathsCell = s.prunedDeadPathCount != null ? String(s.prunedDeadPathCount) : '—';
+        readme.push('| \`' + (s.fileName || '') + '\` | ' + flowTypeLabel + ' | \`archy-flows/' + (s.archyFilename || '') + '\` | ' + inqSt + ' | \`migration-graphs/' + (s.cleanName || '') + '.graph.json\` | **' + invFormatEffortLevel(s.readiness || 'LOW') + '** | ' + ySt + ' | ' + branchesCell + ' | ' + deadPathsCell + ' | ' + ((s.readinessReasons || []).join('; ')) + ' |');
       });
       files['README.md'] = readme.join('\\n');
       if (profileData.masterGenesysMermaid) {
         files['genesys-overview.mmd'] = profileData.masterGenesysMermaid;
+      }
+      if (adminPrereq) {
+        files['admin-prerequisites.json'] = JSON.stringify(adminPrereq, null, 2);
+      }
+      Object.keys(offlineProvisioning.files).forEach(function(relPath) {
+        files[relPath] = offlineProvisioning.files[relPath];
+      });
+      Object.keys(offlineUatReporting.files).forEach(function(relPath) {
+        files[relPath] = offlineUatReporting.files[relPath];
+      });
+      if (hasAnyOverrides && projOv) {
+        files['project-overrides.json'] = JSON.stringify({
+          schemaVersion: '1.0',
+          generatedAt: profileData.generatedAt || '',
+          overrides: projOv,
+        }, null, 2);
       }
       const zipBytes = ohBuildStoreZip(files);
       const blob = new Blob([zipBytes], { type: 'application/zip' });

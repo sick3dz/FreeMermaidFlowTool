@@ -74,6 +74,11 @@ import {
   formatFolderImportModeLabel,
   formatFolderReferenceKindLabel,
 } from '../utils/callflowFileImporter';
+import {
+  GENESYS_FLOW_TYPE_LABELS,
+  GenesysScriptTranslation,
+  GenesysWorkspaceTranslation,
+} from '../utils/genesysMigrationAnalyzer';
 
 const CLASSIFICATION_STATUS_META: Record<
   FolderScriptClassificationStatus,
@@ -180,6 +185,9 @@ interface CallflowInspectorProps {
   onClearAssignedFolder?: () => void;
   onRecomputeWorkspaceIndex?: () => void;
   lastRecomputedAt?: number | null;
+  platformViewMode?: 'avaya' | 'genesys';
+  genesysTranslation?: GenesysWorkspaceTranslation | null;
+  activeGenesysScript?: GenesysScriptTranslation | null;
 }
 
 const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
@@ -236,6 +244,9 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
   onClearAssignedFolder,
   onRecomputeWorkspaceIndex,
   lastRecomputedAt = null,
+  platformViewMode = 'avaya',
+  genesysTranslation = null,
+  activeGenesysScript = null,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [issueFilterTab, setIssueFilterTab] = useState<'open' | 'resolved'>('open');
@@ -1048,12 +1059,20 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
       });
   }, [traceResult, directionFilter, maxHops]);
 
+  const selectedGenesysNodeMeta = useMemo(() => {
+    if (platformViewMode !== 'genesys' || !traceResult) return null;
+    const nodeId = traceResult.selectedNode.id;
+    if (viewLevel.level === 'detail' && activeGenesysScript?.genesysNodeMetaById) {
+      return activeGenesysScript.genesysNodeMetaById[nodeId] || null;
+    }
+    return genesysTranslation?.masterGenesysNodeMetaById?.[nodeId] || null;
+  }, [platformViewMode, traceResult, viewLevel.level, activeGenesysScript, genesysTranslation]);
+
   const selectedNodeScriptTarget = useMemo(() => {
     if (!traceResult) return null;
-    const num = extractScriptNumberFromNodeId(
-      traceResult.selectedNode.id,
-      scriptWorkspace.modules
-    );
+    const num =
+      selectedGenesysNodeMeta?.scriptNumber ||
+      extractScriptNumberFromNodeId(traceResult.selectedNode.id, scriptWorkspace.modules);
     if (!num) return null;
     const mod = scriptWorkspace.modules.find(
       (m) => canonicalScriptMatchKey(m.scriptNumber) === canonicalScriptMatchKey(num)
@@ -1066,7 +1085,7 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
       return null;
     }
     return mod;
-  }, [traceResult, scriptWorkspace.modules, viewLevel]);
+  }, [traceResult, selectedGenesysNodeMeta, scriptWorkspace.modules, viewLevel]);
 
   const handleLayoutEngineChange = (engine: MermaidLayoutEngine) => {
     onChangeThemeConfig({
@@ -5289,6 +5308,72 @@ const CallflowInspectorInner: React.FC<CallflowInspectorProps> = ({
               <div className="text-sm font-mono font-bold text-slate-100 break-all">
                 {traceResult.selectedNode.label}
               </div>
+
+              {selectedGenesysNodeMeta && (
+                <div className="border-t border-slate-800/90 pt-2.5 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-semibold text-orange-300">
+                      Genesys Architect: {selectedGenesysNodeMeta.actionLabel}
+                    </span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold ${
+                        selectedGenesysNodeMeta.ruleStatus === 'flow_split'
+                          ? 'text-rose-300'
+                          : selectedGenesysNodeMeta.ruleStatus === 'warning'
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                      }`}
+                    >
+                      {selectedGenesysNodeMeta.ruleStatus === 'flow_split'
+                        ? 'In-Queue / Flow-Split'
+                        : selectedGenesysNodeMeta.ruleStatus === 'warning'
+                        ? 'Prüfen'
+                        : 'Regelkonform'}
+                    </span>
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 font-mono tabular-nums">
+                    <span>{GENESYS_FLOW_TYPE_LABELS[selectedGenesysNodeMeta.flowType]}</span>
+                    {selectedGenesysNodeMeta.lineNumber ? (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span>Avaya Z. {selectedGenesysNodeMeta.lineNumber}</span>
+                      </>
+                    ) : null}
+                  </div>
+                  {selectedGenesysNodeMeta.avayaCommand && (
+                    <div className="font-mono text-[10.5px] text-slate-300 bg-slate-950/90 border border-slate-800 rounded px-2 py-1 break-all">
+                      {selectedGenesysNodeMeta.avayaCommand}
+                    </div>
+                  )}
+                  {selectedGenesysNodeMeta.parameters &&
+                    selectedGenesysNodeMeta.parameters.length > 0 && (
+                      <div className="divide-y divide-slate-800/70 border border-slate-800 rounded bg-slate-950/70">
+                        {selectedGenesysNodeMeta.parameters.map((param, pIdx) => (
+                          <div
+                            key={`${param.key}-${pIdx}`}
+                            className="flex items-start justify-between gap-2 px-2 py-1 text-[10.5px]"
+                          >
+                            <span className="text-slate-400 shrink-0">{param.key}</span>
+                            <span className="font-mono text-slate-200 text-right break-all">
+                              {param.value}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  {selectedGenesysNodeMeta.ruleNote && (
+                    <p className="text-[10.5px] leading-relaxed text-slate-300">
+                      {selectedGenesysNodeMeta.ruleNote}
+                    </p>
+                  )}
+                  {selectedGenesysNodeMeta.findingCodes &&
+                    selectedGenesysNodeMeta.findingCodes.length > 0 && (
+                      <div className="font-mono text-[10px] text-amber-300/90">
+                        Findings: {selectedGenesysNodeMeta.findingCodes.join(' · ')}
+                      </div>
+                    )}
+                </div>
+              )}
 
               {/* Drilldown CTA when selected node points to a loaded 4-digit script */}
               {selectedNodeScriptTarget && (

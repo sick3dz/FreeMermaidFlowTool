@@ -287,6 +287,10 @@ export interface ScriptWorkspace {
   masterChecklist?: MasterScriptChecklistItem[];
   nodeOffsets?: Record<string, NodePositionOffset>;
   treatUnresolvedAsEndpoint?: boolean;
+  /** Optional manuell bearbeiteter Mermaid-Quelltext für die Avaya-Strukturansicht. */
+  customStructureMermaid?: string;
+  /** Persistierte Ausrichtung (TD/LR) für die Avaya-Strukturansicht. */
+  customStructureDirection?: 'TD' | 'LR';
   updatedAt: number;
 }
 
@@ -582,6 +586,14 @@ export interface OfflineWorkspaceSeed {
   workspaceMode: 'guided' | 'free';
   scriptWorkspace: ScriptWorkspace;
   savedDiagrams: SavedDiagram[];
+  /** GEN-16: Serialisierter Genesys Projekt-Override-Store (customYaml, Flow-Typ, Target- & Holiday-Overrides). */
+  genesysProjectOverrides?: Record<string, unknown>;
+  /** GEN-12/13: Persistierte Genesys Übersetzungs-Optionen (Prioritäts-Mapping, Sprache, Vorwahl, Division, Audio-Modus). */
+  genesysTranslateSettings?: Record<string, unknown>;
+  /** Optional manuell bearbeiteter Mermaid-Code der Avaya-Strukturansicht. */
+  avayaStructureMermaid?: string;
+  /** Persistierte Ausrichtung (TD/LR) der Avaya-Strukturansicht. */
+  avayaStructureDirection?: 'TD' | 'LR';
 }
 
 export interface HtmlExportProgress {

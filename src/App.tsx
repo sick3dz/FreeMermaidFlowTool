@@ -15,6 +15,7 @@ import {
   FolderPlus,
   FolderUp,
   GitBranch,
+  GitFork,
   Globe,
   Grid,
   Info,
@@ -191,6 +192,11 @@ import { NewCallflowModal } from './components/NewCallflowModal';
 import { NodeInlineEditorModal } from './components/NodeInlineEditorModal';
 import { OpeningHoursModal } from './components/OpeningHoursModal';
 import { InventoryModal } from './components/InventoryModal';
+import { AvayaStructureModal } from './components/AvayaStructureModal';
+import {
+  AvayaStructureDirection,
+  buildAvayaStructureViewPayload,
+} from './utils/avayaStructureMermaid';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import {
   buildWorkspaceInventory,
@@ -203,10 +209,20 @@ import { LocalHtmlBuilderLanding } from './components/LocalHtmlBuilderLanding';
 import OnlineProjectLanding from './components/OnlineProjectLanding';
 import { GenesysMigrationBar } from './components/GenesysMigrationBar';
 import {
+  buildGenesysAdminPrerequisitesExport,
+  buildGenesysFeasibilityReportForScript,
+  buildGenesysFeasibilityReportForWorkspace,
   classifyFlowIRFinding,
+  DEFAULT_GENESYS_PROJECT_OVERRIDES,
+  DEFAULT_GENESYS_TRANSLATE_UI_SETTINGS,
+  GENESYS_FEASIBILITY_CATALOG,
+  GenesysProjectOverrides,
   GenesysScriptTranslation,
+  GenesysTranslateUiSettings,
   GenesysWorkspaceTranslation,
   isRecognizedHolidayDbVarName,
+  normalizeGenesysProjectOverrides,
+  normalizeGenesysTranslateUiSettings,
   normalizeWarningClass,
   ResolvedTargetConfig,
   translateAvayaWorkspaceToGenesys,
@@ -483,12 +499,49 @@ function OfflineStudioApp() {
   );
   const [platformViewMode, setPlatformViewMode] = useState<'avaya' | 'genesys'>('avaya');
   const [genesysCompatibilityStubMode, setGenesysCompatibilityStubMode] = useState<boolean>(false);
-  const [genesysResolvedTargetConfig, setGenesysResolvedTargetConfig] =
-    useState<ResolvedTargetConfig>({
-      enabled: true,
-      holidayLookupTarget: 'dataAction',
-      variableMappings: {},
+  const [genesysProjectOverrides, setGenesysProjectOverrides] = useState<GenesysProjectOverrides>(
+    () => {
+      try {
+        const raw = readStudioStorage(STORAGE_KEYS.GENESYS_PROJECT_OVERRIDES);
+        if (raw) {
+          return normalizeGenesysProjectOverrides(JSON.parse(raw));
+        }
+      } catch {
+        // Ignore invalid cached overrides and fall back to defaults
+      }
+      return normalizeGenesysProjectOverrides(DEFAULT_GENESYS_PROJECT_OVERRIDES);
+    }
+  );
+  const [genesysTranslateSettings, setGenesysTranslateSettings] =
+    useState<GenesysTranslateUiSettings>(() => {
+      try {
+        const raw = readStudioStorage(STORAGE_KEYS.GENESYS_TRANSLATE_SETTINGS);
+        if (raw) {
+          return normalizeGenesysTranslateUiSettings(JSON.parse(raw));
+        }
+      } catch {
+        // Ignore invalid cached translate settings and fall back to defaults
+      }
+      return normalizeGenesysTranslateUiSettings(DEFAULT_GENESYS_TRANSLATE_UI_SETTINGS);
     });
+  const genesysResolvedTargetConfig = genesysProjectOverrides.holidayMappingOverrides;
+  const setGenesysResolvedTargetConfig = useCallback(
+    (
+      next:
+        | ResolvedTargetConfig
+        | ((prev: ResolvedTargetConfig) => ResolvedTargetConfig)
+    ) => {
+      setGenesysProjectOverrides((prev) => {
+        const resolvedNext =
+          typeof next === 'function' ? next(prev.holidayMappingOverrides) : next;
+        return normalizeGenesysProjectOverrides({
+          ...prev,
+          holidayMappingOverrides: resolvedNext,
+        });
+      });
+    },
+    []
+  );
   const isMasterCompact =
     masterDensityMode === 'compact' ||
     (masterDensityMode === 'auto' && scriptWorkspace.modules.length >= 16);
@@ -500,6 +553,49 @@ function OfflineStudioApp() {
   const [isMultiScriptModalOpen, setIsMultiScriptModalOpen] = useState<boolean>(false);
   const [isOpeningHoursModalOpen, setIsOpeningHoursModalOpen] = useState<boolean>(false);
   const [isInventoryModalOpen, setIsInventoryModalOpen] = useState<boolean>(false);
+  const [isStructureModalOpen, setIsStructureModalOpen] = useState<boolean>(false);
+  const [customStructureMermaid, setCustomStructureMermaid] = useState<string | undefined>(() => {
+    const raw = readStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID);
+    if (raw && raw.trim()) return raw;
+    const wsRaw = scriptWorkspace.customStructureMermaid;
+    return wsRaw && wsRaw.trim() ? wsRaw : undefined;
+  });
+  const [structureDirection, setStructureDirection] = useState<AvayaStructureDirection>(() => {
+    const raw = readStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION);
+    if (raw === 'LR' || raw === 'TD') return raw;
+    return scriptWorkspace.customStructureDirection === 'LR' ? 'LR' : 'TD';
+  });
+  const handleChangeCustomStructureMermaid = useCallback((nextMermaid: string | undefined) => {
+    const clean = nextMermaid && nextMermaid.trim() ? nextMermaid : undefined;
+    setCustomStructureMermaid(clean);
+    writeStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID, clean || '');
+    setScriptWorkspace((prev) => ({
+      ...prev,
+      customStructureMermaid: clean,
+      updatedAt: Date.now(),
+    }));
+  }, []);
+  const handleChangeStructureDirection = useCallback((nextDirection: AvayaStructureDirection) => {
+    const normalized: AvayaStructureDirection = nextDirection === 'LR' ? 'LR' : 'TD';
+    setStructureDirection(normalized);
+    writeStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION, normalized);
+    setScriptWorkspace((prev) => ({
+      ...prev,
+      customStructureDirection: normalized,
+      updatedAt: Date.now(),
+    }));
+  }, []);
+  const resetStructureViewState = useCallback(
+    (nextOverride?: string, nextDirection?: AvayaStructureDirection) => {
+      const cleanOverride = nextOverride && nextOverride.trim() ? nextOverride : undefined;
+      const cleanDirection: AvayaStructureDirection = nextDirection === 'LR' ? 'LR' : 'TD';
+      setCustomStructureMermaid(cleanOverride);
+      writeStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_MERMAID, cleanOverride || '');
+      setStructureDirection(cleanDirection);
+      writeStudioStorage(STORAGE_KEYS.AVAYA_STRUCTURE_DIRECTION, cleanDirection);
+    },
+    []
+  );
   const [openingHoursInitialSearch, setOpeningHoursInitialSearch] = useState<string>('');
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState<boolean>(false);
   const [showMinimap, setShowMinimap] = useState<boolean>(false);
@@ -739,6 +835,14 @@ function OfflineStudioApp() {
       );
       writeStudioStorage(STORAGE_KEYS.CANVAS_SURFACE, canvasSurface);
       writeStudioStorage(STORAGE_KEYS.WORKSPACE_MODE, workspaceMode);
+      writeStudioStorage(
+        STORAGE_KEYS.GENESYS_PROJECT_OVERRIDES,
+        JSON.stringify(genesysProjectOverrides)
+      );
+      writeStudioStorage(
+        STORAGE_KEYS.GENESYS_TRANSLATE_SETTINGS,
+        JSON.stringify(genesysTranslateSettings)
+      );
     }, 350);
     return () => window.clearTimeout(timer);
   }, [
@@ -750,6 +854,8 @@ function OfflineStudioApp() {
     hiddenSmartNodeTypes,
     canvasSurface,
     workspaceMode,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
   ]);
 
   // Idle-scheduled persistence for full ScriptWorkspace so node dragging & UI toggles stay 60fps
@@ -794,19 +900,76 @@ function OfflineStudioApp() {
   const callflowGraph = useMemo(() => parseCallflowGraph(code), [code]);
   const isRawScriptInEditor = useMemo(() => looksLikeRawCallflowScript(code), [code]);
 
-  // Compute Upstream/Downstream Trace Result for the selected node
+  // Determine effective Mermaid code to render (Avaya full/isolated OR deterministic Genesys Cloud target)
+  const currentDirection = useMemo(() => getDiagramDirection(code), [code]);
+
+  const genesysTranslation = useMemo<GenesysWorkspaceTranslation | null>(() => {
+    if (platformViewMode !== 'genesys') return null;
+    return translateAvayaWorkspaceToGenesys(scriptWorkspace, {
+      compatibilityStubMode: genesysCompatibilityStubMode,
+      resolvedTargetConfig: genesysResolvedTargetConfig,
+      projectOverrides: genesysProjectOverrides,
+      priorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+      defaultLanguage: genesysTranslateSettings.defaultLanguage,
+      defaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+      targetDivision: genesysTranslateSettings.targetDivision || undefined,
+      audioBindingMode: genesysTranslateSettings.audioBindingMode,
+    });
+  }, [
+    platformViewMode,
+    scriptWorkspace,
+    genesysCompatibilityStubMode,
+    genesysResolvedTargetConfig,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
+  ]);
+
+  const activeGenesysScript = useMemo<GenesysScriptTranslation | null>(() => {
+    if (!genesysTranslation || callflowViewLevel.level !== 'detail') return null;
+    const key = canonicalScriptMatchKey(callflowViewLevel.scriptNumber);
+    return genesysTranslation.scriptsByKey[key] || null;
+  }, [genesysTranslation, callflowViewLevel]);
+
+  const baseGenesysMermaidCode = useMemo(() => {
+    if (
+      callflowViewLevel.level === 'welcome' ||
+      platformViewMode !== 'genesys' ||
+      !genesysTranslation ||
+      genesysTranslation.scripts.length === 0
+    ) {
+      return '';
+    }
+    if (callflowViewLevel.level === 'detail' && activeGenesysScript) {
+      return activeGenesysScript.genesysMermaid;
+    }
+    return genesysTranslation.masterGenesysMermaid;
+  }, [callflowViewLevel.level, platformViewMode, genesysTranslation, activeGenesysScript]);
+
+  const activeCanvasGraph = useMemo(
+    () =>
+      platformViewMode === 'genesys' && baseGenesysMermaidCode
+        ? parseCallflowGraph(baseGenesysMermaidCode)
+        : callflowGraph,
+    [platformViewMode, baseGenesysMermaidCode, callflowGraph]
+  );
+
+  // Compute Upstream/Downstream Trace Result for the selected node on the active canvas graph (Avaya or Genesys)
   const callflowTrace = useMemo(() => {
     if (!selectedCallflowNodeId) return null;
-    if (!callflowGraph.nodes.has(selectedCallflowNodeId)) return null;
-    return traceCallflowForNode(callflowGraph, selectedCallflowNodeId);
-  }, [callflowGraph, selectedCallflowNodeId]);
+    if (!activeCanvasGraph.nodes.has(selectedCallflowNodeId)) return null;
+    return traceCallflowForNode(activeCanvasGraph, selectedCallflowNodeId);
+  }, [activeCanvasGraph, selectedCallflowNodeId]);
 
   const selectedNodeScriptTarget = useMemo(() => {
     if (!callflowTrace || scriptWorkspace.modules.length === 0) return null;
-    const num = extractScriptNumberFromNodeId(
-      callflowTrace.selectedNode.id,
-      scriptWorkspace.modules
-    );
+    const genesysMetaScriptNum =
+      platformViewMode === 'genesys' && callflowViewLevel.level !== 'detail'
+        ? genesysTranslation?.masterGenesysNodeMetaById?.[callflowTrace.selectedNode.id]
+            ?.scriptNumber
+        : undefined;
+    const num =
+      genesysMetaScriptNum ||
+      extractScriptNumberFromNodeId(callflowTrace.selectedNode.id, scriptWorkspace.modules);
     if (!num) return null;
     const targetKey = canonicalScriptMatchKey(num);
     const mod = scriptWorkspace.modules.find(
@@ -820,55 +983,45 @@ function OfflineStudioApp() {
       return null;
     }
     return mod;
-  }, [callflowTrace, scriptWorkspace.modules, callflowViewLevel]);
+  }, [
+    callflowTrace,
+    platformViewMode,
+    genesysTranslation,
+    scriptWorkspace.modules,
+    callflowViewLevel,
+  ]);
 
-  // Reset selectedCallflowNodeId / selectedCallflowEdge if code changes and item no longer exists
+  // Reset selectedCallflowNodeId / selectedCallflowEdge if graph changes and item no longer exists
   useEffect(() => {
-    if (selectedCallflowNodeId && !callflowGraph.nodes.has(selectedCallflowNodeId)) {
+    if (selectedCallflowNodeId && !activeCanvasGraph.nodes.has(selectedCallflowNodeId)) {
       setSelectedCallflowNodeId(null);
       setIsolateSubgraphMode(false);
     }
     if (
       selectedCallflowEdge &&
-      !callflowGraph.edges.some(
+      !activeCanvasGraph.edges.some(
         (ed) => ed.from === selectedCallflowEdge.from && ed.to === selectedCallflowEdge.to
       )
     ) {
       setSelectedCallflowEdge(null);
     }
-  }, [callflowGraph, selectedCallflowNodeId, selectedCallflowEdge]);
-
-  // Determine effective Mermaid code to render (Avaya full/isolated OR deterministic Genesys Cloud target)
-  const currentDirection = useMemo(() => getDiagramDirection(code), [code]);
-
-  const genesysTranslation = useMemo<GenesysWorkspaceTranslation | null>(() => {
-    if (platformViewMode !== 'genesys') return null;
-    return translateAvayaWorkspaceToGenesys(scriptWorkspace, {
-      compatibilityStubMode: genesysCompatibilityStubMode,
-      resolvedTargetConfig: genesysResolvedTargetConfig,
-    });
-  }, [
-    platformViewMode,
-    scriptWorkspace,
-    genesysCompatibilityStubMode,
-    genesysResolvedTargetConfig,
-  ]);
-
-  const activeGenesysScript = useMemo<GenesysScriptTranslation | null>(() => {
-    if (!genesysTranslation || callflowViewLevel.level !== 'detail') return null;
-    const key = canonicalScriptMatchKey(callflowViewLevel.scriptNumber);
-    return genesysTranslation.scriptsByKey[key] || null;
-  }, [genesysTranslation, callflowViewLevel]);
+  }, [activeCanvasGraph, selectedCallflowNodeId, selectedCallflowEdge]);
 
   const effectiveMermaidCode = useMemo(() => {
     if (callflowViewLevel.level === 'welcome') {
       return '';
     }
-    if (platformViewMode === 'genesys' && genesysTranslation && genesysTranslation.scripts.length > 0) {
-      if (callflowViewLevel.level === 'detail' && activeGenesysScript) {
-        return activeGenesysScript.genesysMermaid;
+    if (platformViewMode === 'genesys' && baseGenesysMermaidCode) {
+      if (isolateSubgraphMode && callflowTrace) {
+        return buildIsolatedPathMermaidCode(
+          callflowTrace,
+          activeCanvasGraph,
+          'TD',
+          callflowDirectionFilter,
+          callflowHopDepth
+        );
       }
-      return genesysTranslation.masterGenesysMermaid;
+      return baseGenesysMermaidCode;
     }
     if (isolateSubgraphMode && callflowTrace) {
       return buildIsolatedPathMermaidCode(
@@ -883,8 +1036,8 @@ function OfflineStudioApp() {
   }, [
     callflowViewLevel.level,
     platformViewMode,
-    genesysTranslation,
-    activeGenesysScript,
+    baseGenesysMermaidCode,
+    activeCanvasGraph,
     code,
     isolateSubgraphMode,
     callflowTrace,
@@ -893,12 +1046,6 @@ function OfflineStudioApp() {
     callflowDirectionFilter,
     callflowHopDepth,
   ]);
-
-  const activeCanvasGraph = useMemo(
-    () =>
-      platformViewMode === 'genesys' ? parseCallflowGraph(effectiveMermaidCode) : callflowGraph,
-    [platformViewMode, effectiveMermaidCode, callflowGraph]
-  );
 
   const hasBaseRenderedSvgRef = useRef<boolean>(false);
   const scriptWorkspaceFallbackRef = useRef<ScriptWorkspace>(scriptWorkspace);
@@ -2133,6 +2280,7 @@ function OfflineStudioApp() {
         isGlobalSearchOpen ||
         isOpeningHoursModalOpen ||
         isInventoryModalOpen ||
+        isStructureModalOpen ||
         isNewCallflowModalOpen ||
         isMultiScriptModalOpen
       ) {
@@ -2160,6 +2308,7 @@ function OfflineStudioApp() {
     isGlobalSearchOpen,
     isOpeningHoursModalOpen,
     isInventoryModalOpen,
+    isStructureModalOpen,
     isNewCallflowModalOpen,
     isMultiScriptModalOpen,
   ]);
@@ -2252,6 +2401,12 @@ function OfflineStudioApp() {
       genesysTranslation: genesysTranslation || undefined,
       genesysCompatibilityStubMode,
       genesysResolvedTargetConfig,
+      genesysProjectOverrides,
+      genesysPriorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+      genesysDefaultLanguage: genesysTranslateSettings.defaultLanguage,
+      genesysDefaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+      genesysTargetDivision: genesysTranslateSettings.targetDivision || undefined,
+      genesysAudioBindingMode: genesysTranslateSettings.audioBindingMode,
     });
     const blob = await exportInventoryXlsxBlob(bundle);
     triggerLocalDownload(blob, 'Callflow-Inventar.xlsx');
@@ -2262,6 +2417,8 @@ function OfflineStudioApp() {
     genesysTranslation,
     genesysCompatibilityStubMode,
     genesysResolvedTargetConfig,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
   ]);
 
   const handleExportInventoryCsv = useCallback(() => {
@@ -2272,6 +2429,12 @@ function OfflineStudioApp() {
       genesysTranslation: genesysTranslation || undefined,
       genesysCompatibilityStubMode,
       genesysResolvedTargetConfig,
+      genesysProjectOverrides,
+      genesysPriorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+      genesysDefaultLanguage: genesysTranslateSettings.defaultLanguage,
+      genesysDefaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+      genesysTargetDivision: genesysTranslateSettings.targetDivision || undefined,
+      genesysAudioBindingMode: genesysTranslateSettings.audioBindingMode,
     });
     const csv = exportInventoryCsv(bundle, { mode: 'occurrences' });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -2283,6 +2446,8 @@ function OfflineStudioApp() {
     genesysTranslation,
     genesysCompatibilityStubMode,
     genesysResolvedTargetConfig,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
   ]);
 
   const handleExportInventoryJson = useCallback(() => {
@@ -2293,6 +2458,12 @@ function OfflineStudioApp() {
       genesysTranslation: genesysTranslation || undefined,
       genesysCompatibilityStubMode,
       genesysResolvedTargetConfig,
+      genesysProjectOverrides,
+      genesysPriorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+      genesysDefaultLanguage: genesysTranslateSettings.defaultLanguage,
+      genesysDefaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+      genesysTargetDivision: genesysTranslateSettings.targetDivision || undefined,
+      genesysAudioBindingMode: genesysTranslateSettings.audioBindingMode,
     });
     const json = exportInventoryJson(bundle);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -2304,6 +2475,8 @@ function OfflineStudioApp() {
     genesysTranslation,
     genesysCompatibilityStubMode,
     genesysResolvedTargetConfig,
+    genesysProjectOverrides,
+    genesysTranslateSettings,
   ]);
 
   // Cursor-centered Canvas Wheel Zoom (5% up to 2000%) — 60fps direct transform, debounced UI sync
@@ -3066,6 +3239,7 @@ function OfflineStudioApp() {
   const handleSelectTemplate = (template: DiagramTemplate) => {
     skipAutoConvertRef.current = false;
     setRawScriptDraft(null);
+    resetStructureViewState();
     setScriptWorkspace(buildScriptWorkspace([]));
     setPlatformViewMode('avaya');
     setCallflowViewLevel({ level: 'master' });
@@ -3787,6 +3961,8 @@ function OfflineStudioApp() {
           masterScriptNumber: effectiveMasterNumber,
           nodeOffsets: scriptWorkspace.nodeOffsets,
           treatUnresolvedAsEndpoint: true,
+          customStructureMermaid: customStructureMermaid ?? scriptWorkspace.customStructureMermaid,
+          customStructureDirection: structureDirection,
         });
 
         pendingAutoFitRef.current = true;
@@ -3840,6 +4016,8 @@ function OfflineStudioApp() {
       scriptWorkspace,
       workspaceMode,
       guidedStep,
+      customStructureMermaid,
+      structureDirection,
       refreshDiagramFromWorkspace,
       showCanvasDropBanner,
     ]
@@ -3889,6 +4067,7 @@ function OfflineStudioApp() {
           setGuidedStep(2);
         }
         setPlatformViewMode('avaya');
+        resetStructureViewState();
         setScriptWorkspace(nextWs);
         refreshDiagramFromWorkspace(nextWs);
         const counts = summary.classificationCounts;
@@ -3931,6 +4110,7 @@ function OfflineStudioApp() {
       assignedFolderPool,
       workspaceMode,
       guidedStep,
+      resetStructureViewState,
       refreshDiagramFromWorkspace,
       showCanvasDropBanner,
     ]
@@ -3964,6 +4144,8 @@ function OfflineStudioApp() {
         masterScriptNumber: scriptWorkspace.masterScriptNumber,
         nodeOffsets: scriptWorkspace.nodeOffsets,
         treatUnresolvedAsEndpoint: false,
+        customStructureMermaid: customStructureMermaid ?? scriptWorkspace.customStructureMermaid,
+        customStructureDirection: structureDirection,
       });
 
       pendingAutoFitRef.current = true;
@@ -3992,6 +4174,8 @@ function OfflineStudioApp() {
     scriptWorkspace,
     workspaceMode,
     guidedStep,
+    customStructureMermaid,
+    structureDirection,
     refreshDiagramFromWorkspace,
     showCanvasDropBanner,
   ]);
@@ -4090,6 +4274,8 @@ function OfflineStudioApp() {
         nodeOffsets: scriptWorkspace.nodeOffsets,
         treatUnresolvedAsEndpoint:
           hasAssignedFolder || Boolean(scriptWorkspace.treatUnresolvedAsEndpoint),
+        customStructureMermaid: customStructureMermaid ?? scriptWorkspace.customStructureMermaid,
+        customStructureDirection: structureDirection,
       });
 
       if (wasEmpty) {
@@ -4124,6 +4310,8 @@ function OfflineStudioApp() {
       assignedFolderPool,
       workspaceMode,
       guidedStep,
+      customStructureMermaid,
+      structureDirection,
       handleAssignFolderAndAutoResolve,
       refreshDiagramFromWorkspace,
       showCanvasDropBanner,
@@ -4379,6 +4567,10 @@ function OfflineStudioApp() {
         setLastFolderResolveSummary(payload.folderSummary);
       }
       setPlatformViewMode('avaya');
+      resetStructureViewState(
+        payload.workspace.customStructureMermaid,
+        payload.workspace.customStructureDirection
+      );
       setScriptWorkspace(payload.workspace);
       setGuidedStep(2);
       setIsVisualEditMode(true);
@@ -4390,7 +4582,7 @@ function OfflineStudioApp() {
       setRightSidebarTab('callflow');
       setIsRightPanelOpen(true);
     },
-    [handleSwitchCallflowViewLevel]
+    [handleSwitchCallflowViewLevel, resetStructureViewState]
   );
 
   // Automatic local conversion of raw Callflow / AACC script text (no external AI needed)
@@ -4421,13 +4613,16 @@ function OfflineStudioApp() {
         moduleCount: nextWs.modules.length,
         ruleCount: nextWs.modules.reduce((sum, m) => sum + m.rules.length, 0),
       });
+      if (mode === 'replace') {
+        resetStructureViewState();
+      }
       setScriptWorkspace(nextWs);
       setIsVisualEditMode(true);
       pendingAutoFitRef.current = true;
       handleSwitchCallflowViewLevel({ level: 'master' }, nextWs);
       return true;
     },
-    [scriptWorkspace, handleSwitchCallflowViewLevel]
+    [scriptWorkspace, handleSwitchCallflowViewLevel, resetStructureViewState]
   );
 
   const handleEditorPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -4488,6 +4683,10 @@ function OfflineStudioApp() {
       Array.isArray(saved.scriptWorkspace.modules) &&
       saved.scriptWorkspace.modules.length > 0;
     if (hasModules && saved.scriptWorkspace) {
+      resetStructureViewState(
+        saved.scriptWorkspace.customStructureMermaid,
+        saved.scriptWorkspace.customStructureDirection
+      );
       setScriptWorkspace(
         rehydrateAndUpgradeWorkspace(
           buildScriptWorkspace(saved.scriptWorkspace.modules, saved.scriptWorkspace)
@@ -4495,6 +4694,7 @@ function OfflineStudioApp() {
       );
       setCode('');
     } else {
+      resetStructureViewState();
       setScriptWorkspace(buildScriptWorkspace([]));
       setCode(saved.code);
     }
@@ -4529,6 +4729,7 @@ function OfflineStudioApp() {
     skipAutoConvertRef.current = false;
     setPlatformViewMode('avaya');
     setRawScriptDraft(null);
+    resetStructureViewState();
     setScriptWorkspace(buildScriptWorkspace([]));
     setCallflowViewLevel({ level: 'master' });
     setDiagramTitle(title);
@@ -4814,6 +5015,12 @@ function OfflineStudioApp() {
           genesysTranslation: genesysTranslation || undefined,
           genesysCompatibilityStubMode,
           genesysResolvedTargetConfig,
+          genesysProjectOverrides,
+          genesysPriorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+          genesysDefaultLanguage: genesysTranslateSettings.defaultLanguage,
+          genesysDefaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+          genesysTargetDivision: genesysTranslateSettings.targetDivision || undefined,
+          genesysAudioBindingMode: genesysTranslateSettings.audioBindingMode,
         });
         await yieldMicroTick();
         if (signal.aborted) return { html: null, aborted: true };
@@ -4831,6 +5038,10 @@ function OfflineStudioApp() {
           registry.parametersByScript,
           includeOriginalScripts
         );
+        const structureView = buildAvayaStructureViewPayload(scriptWorkspace, {
+          direction: structureDirection,
+          customMermaidOverride: customStructureMermaid ?? scriptWorkspace.customStructureMermaid,
+        });
         const analysisPayload: InteractiveCallflowHtmlAnalysisPayload = {
           openIssues: scriptWorkspace.issues || [],
           healthFindings,
@@ -4841,6 +5052,7 @@ function OfflineStudioApp() {
             nodes: [],
           },
           auditMermaid: exportAuditPayloads.mermaidContent,
+          structureView,
           registry,
           routingMatrixRows,
           masterScriptNumber: scriptWorkspace.masterScriptNumber,
@@ -4952,7 +5164,7 @@ function OfflineStudioApp() {
             modeLabel: 'Quelltreu (Strikt) · Holiday DB (Data Action)',
             compatibilityStubMode: false,
             resolvedTargetConfig: {
-              ...(initialGenesysProfile === 'strict-dataAction' ? genesysResolvedTargetConfig : {}),
+              ...genesysResolvedTargetConfig,
               enabled: true,
               holidayLookupTarget: 'dataAction',
             },
@@ -4962,7 +5174,7 @@ function OfflineStudioApp() {
             modeLabel: 'Quelltreu (Strikt) · Holiday DB (Data Table)',
             compatibilityStubMode: false,
             resolvedTargetConfig: {
-              ...(initialGenesysProfile === 'strict-dataTable' ? genesysResolvedTargetConfig : {}),
+              ...genesysResolvedTargetConfig,
               enabled: true,
               holidayLookupTarget: 'dataTable',
             },
@@ -4972,7 +5184,7 @@ function OfflineStudioApp() {
             modeLabel: 'Quelltreu (Strikt) · Strict Holiday Review',
             compatibilityStubMode: false,
             resolvedTargetConfig: {
-              ...(initialGenesysProfile === 'strict-review' ? genesysResolvedTargetConfig : {}),
+              ...genesysResolvedTargetConfig,
               enabled: false,
               holidayLookupTarget: genesysResolvedTargetConfig.holidayLookupTarget || 'dataAction',
             },
@@ -5004,10 +5216,20 @@ function OfflineStudioApp() {
 
         for (const profCfg of profileConfigs) {
           if (signal.aborted) return { html: null, aborted: true };
+          const profileOverrides = normalizeGenesysProjectOverrides({
+            ...genesysProjectOverrides,
+            holidayMappingOverrides: profCfg.resolvedTargetConfig,
+          });
           const tr = translateAvayaWorkspaceToGenesys(scriptWorkspace, {
             precomputedAuditReport: exportAuditReport,
             compatibilityStubMode: profCfg.compatibilityStubMode,
             resolvedTargetConfig: profCfg.resolvedTargetConfig,
+            projectOverrides: profileOverrides,
+            priorityMappingPolicy: genesysTranslateSettings.priorityMappingPolicy,
+            defaultLanguage: genesysTranslateSettings.defaultLanguage,
+            defaultCountryCallingCode: genesysTranslateSettings.defaultCountryCallingCode,
+            targetDivision: genesysTranslateSettings.targetDivision || undefined,
+            audioBindingMode: genesysTranslateSettings.audioBindingMode,
           });
           genesysTranslationsByProfile[profCfg.key] = tr;
           genesysProfilesSummary[profCfg.key] = {
@@ -5018,6 +5240,7 @@ function OfflineStudioApp() {
             compatibilityStubMode: profCfg.compatibilityStubMode,
             resolvedTargetEnabled: Boolean(profCfg.resolvedTargetConfig.enabled),
             holidayLookupTarget: profCfg.resolvedTargetConfig.holidayLookupTarget || 'dataAction',
+            projectOverrides: tr.projectOverrides,
             summary: {
               totalScripts: tr.summary.totalScripts,
               lowCount: tr.summary.lowCount,
@@ -5027,18 +5250,42 @@ function OfflineStudioApp() {
               yamlValidScriptCount: tr.summary.yamlValidScriptCount,
               yamlErrorCount: tr.summary.yamlErrorCount,
               totalIrFindings: tr.summary.totalIrFindings,
+              totalWarnings: tr.summary.totalWarnings,
+              backwardGotoScripts: tr.summary.backwardGotoScripts,
+              multiSkillsetScripts: tr.summary.multiSkillsetScripts,
+              brokenLinks: tr.summary.brokenLinks,
+              totalPrunedDeadPaths: tr.summary.totalPrunedDeadPaths,
+              totalNormalizedTargets: tr.summary.totalNormalizedTargets,
+              manuallyEditedScriptCount: tr.summary.manuallyEditedScriptCount,
+              flowTypeOverrideCount: tr.summary.flowTypeOverrideCount,
             },
             masterGenesysMermaid: tr.masterGenesysMermaid,
+            adminPrerequisites: buildGenesysAdminPrerequisitesExport(tr),
             scripts: tr.scripts.map((s) => ({
               viewKey: `script:${s.scriptNumber}`,
               cleanName: s.cleanName,
               scriptNumber: s.scriptNumber,
               fileName: s.fileName,
+              targetFlowType: s.targetFlowType,
+              ...(s.flowTypeOverridden ? { flowTypeOverridden: true } : {}),
+              ...(s.isManuallyEditedYaml ? { isManuallyEditedYaml: true } : {}),
               archyFilename: s.archyFilename,
               readiness: s.readiness,
               readinessReasons: s.readinessReasons,
-              yamlValid: s.yamlValidation.isValid,
-              yamlErrorCount: s.yamlValidation.errors.length,
+              yamlValid:
+                s.yamlValidation.isValid &&
+                (!s.inQueueYamlValidation || s.inQueueYamlValidation.isValid),
+              yamlErrorCount:
+                s.yamlValidation.errors.length + (s.inQueueYamlValidation?.errors.length || 0),
+              branchNodeCount: s.migrationGraph.diagnostics.branchNodeCount,
+              prunedDeadPathCount: s.metrics.prunedDeadPathCount,
+              ...(s.inQueueArchyFilename
+                ? {
+                    inQueueArchyFilename: s.inQueueArchyFilename,
+                    inQueueYamlValid: s.inQueueYamlValidation?.isValid ?? true,
+                    inQueueYamlErrorCount: s.inQueueYamlValidation?.errors.length ?? 0,
+                  }
+                : {}),
             })),
           };
           await yieldMicroTick();
@@ -5575,6 +5822,9 @@ function OfflineStudioApp() {
                       primaryViewKey: primaryEntry
                         ? `script:${primaryEntry.scriptNumber}`
                         : undefined,
+                      targetFlowType: 'inboundCall',
+                      nodeMetaById: tr.masterGenesysNodeMetaById,
+                      feasibilityReport: buildGenesysFeasibilityReportForWorkspace(tr),
                       readiness: tr.overallReadiness,
                       readinessReasons: [
                         `Gering ${tr.summary.lowCount}`,
@@ -5602,6 +5852,9 @@ function OfflineStudioApp() {
                   if (signal.aborted) return { html: null, aborted: true };
                   if (!svgKey) continue;
                   const archyYamlKey = internGenesysText(gScript.archyYaml);
+                  const inQueueArchyYamlKey = gScript.inQueueArchyYaml
+                    ? internGenesysText(gScript.inQueueArchyYaml)
+                    : undefined;
                   const flowIrKey = internGenesysText(serializeFlowIrForExport(gScript.flowIR));
                   // Avaya Mapping YAML is deterministically rendered from flowIR on demand in Callflow.html
                   const avayaCodeKey = flowIrKey
@@ -5609,6 +5862,13 @@ function OfflineStudioApp() {
                     : internGenesysText(gScript.avayaView?.ergebnisText);
                   scriptVariantRefs[profCfg.key] = internGenesysVariant({
                     svgKey,
+                    targetFlowType: gScript.targetFlowType,
+                    ...(gScript.flowTypeOverridden ? { flowTypeOverridden: true } : {}),
+                    ...(gScript.isManuallyEditedYaml ? { isManuallyEditedYaml: true } : {}),
+                    inQueueArchyYamlKey,
+                    inQueueArchyFilename: gScript.inQueueArchyFilename,
+                    nodeMetaById: gScript.genesysNodeMetaById,
+                    feasibilityReport: buildGenesysFeasibilityReportForScript(gScript),
                     readiness: gScript.readiness,
                     readinessReasons: gScript.readinessReasons,
                     warnings: gScript.warnings.map((w) => ({
@@ -5625,6 +5885,11 @@ function OfflineStudioApp() {
                       warningCount: gScript.yamlValidation.warnings.length,
                       validScriptCount: gScript.yamlValidation.isValid ? 1 : 0,
                       totalScriptCount: 1,
+                      verificationStatus: gScript.yamlValidation.verificationStatus,
+                      requiresArchyCliVerification:
+                        gScript.yamlValidation.requiresArchyCliVerification,
+                      cliVerifyCommandHint: gScript.yamlValidation.cliVerifyCommandHint,
+                      orgDependencies: gScript.yamlValidation.orgDependencies,
                       errors: gScript.yamlValidation.errors.map((e) => ({
                         lineNumber: e.lineNumber,
                         code: e.code,
@@ -5640,6 +5905,39 @@ function OfflineStudioApp() {
                         fileName: gScript.archyFilename,
                       })),
                     },
+                    ...(gScript.inQueueYamlValidation
+                      ? {
+                          inQueueYamlValidation: {
+                            isValid: gScript.inQueueYamlValidation.isValid,
+                            errorCount: gScript.inQueueYamlValidation.errors.length,
+                            warningCount: gScript.inQueueYamlValidation.warnings.length,
+                            validScriptCount: gScript.inQueueYamlValidation.isValid ? 1 : 0,
+                            totalScriptCount: 1,
+                            verificationStatus: gScript.inQueueYamlValidation.verificationStatus,
+                            requiresArchyCliVerification:
+                              gScript.inQueueYamlValidation.requiresArchyCliVerification,
+                            cliVerifyCommandHint:
+                              gScript.inQueueYamlValidation.cliVerifyCommandHint,
+                            orgDependencies: gScript.inQueueYamlValidation.orgDependencies,
+                            errors: gScript.inQueueYamlValidation.errors.map((e) => ({
+                              lineNumber: e.lineNumber,
+                              code: e.code,
+                              message: e.message,
+                              suggestion: e.suggestion,
+                              fileName:
+                                gScript.inQueueArchyFilename || `${gScript.cleanName}_InQueue.yaml`,
+                            })),
+                            warnings: gScript.inQueueYamlValidation.warnings.map((w) => ({
+                              lineNumber: w.lineNumber,
+                              code: w.code,
+                              message: w.message,
+                              suggestion: w.suggestion,
+                              fileName:
+                                gScript.inQueueArchyFilename || `${gScript.cleanName}_InQueue.yaml`,
+                            })),
+                          },
+                        }
+                      : {}),
                     flowIrKey,
                     flowIRFilename: `${gScript.cleanName}.flowIR.json`,
                     irFindings: collectIrFindingsForScripts([gScript], false),
@@ -5803,6 +6101,7 @@ function OfflineStudioApp() {
               genesysTextPool,
               genesysVariantPool,
               genesysProfiles: genesysProfilesSummary,
+              genesysFeasibilityCatalog: GENESYS_FEASIBILITY_CATALOG,
             }
           ),
           fallbackCount,
@@ -5860,6 +6159,10 @@ function OfflineStudioApp() {
       globalSearchEntries,
       genesysCompatibilityStubMode,
       genesysResolvedTargetConfig,
+      genesysProjectOverrides,
+      genesysTranslateSettings,
+      customStructureMermaid,
+      structureDirection,
     ]
   );
 
@@ -5955,6 +6258,7 @@ function OfflineStudioApp() {
     setLastFolderResolveSummary(null);
     setDiagramTitle('Neuer Callflow');
     setCode('');
+    resetStructureViewState();
     setScriptWorkspace(buildScriptWorkspace([]));
     setGuidedStep(1);
     setIsVisualEditMode(false);
@@ -5962,6 +6266,9 @@ function OfflineStudioApp() {
     pendingAutoFitRef.current = false;
     setCallflowViewLevel({ level: 'master' });
     setPlatformViewMode('avaya');
+    setGenesysProjectOverrides(
+      normalizeGenesysProjectOverrides(DEFAULT_GENESYS_PROJECT_OVERRIDES)
+    );
     setSelectedCallflowNodeId(null);
     setSelectedCallflowEdge(null);
     setIsolateSubgraphMode(false);
@@ -7120,6 +7427,22 @@ function OfflineStudioApp() {
 
                 <button
                   type="button"
+                  onClick={() => setIsStructureModalOpen(true)}
+                  title="Avaya Strukturansicht (Organigramm / Fachliche 4-Ebenen-Übersicht als editierbares Mermaid + Offline Live-Preview)"
+                  className="px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 hover:border-cyan-500/60 text-cyan-200 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <GitFork className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>Strukturansicht</span>
+                  {(customStructureMermaid || scriptWorkspace.customStructureMermaid) && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                      title="Manuell bearbeitet"
+                    />
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setIsGlobalSearchOpen(true)}
                   title="Globale Suche über alle Skripte, DNIS, Queues, Ansagen & Zeiten (Strg+K)"
                   className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
@@ -7155,6 +7478,10 @@ function OfflineStudioApp() {
               }
               resolvedTargetConfig={genesysResolvedTargetConfig}
               onChangeResolvedTargetConfig={setGenesysResolvedTargetConfig}
+              projectOverrides={genesysProjectOverrides}
+              onChangeProjectOverrides={setGenesysProjectOverrides}
+              translateSettings={genesysTranslateSettings}
+              onChangeTranslateSettings={setGenesysTranslateSettings}
             />
           )}
 
@@ -8569,7 +8896,7 @@ function OfflineStudioApp() {
         {mobileActivePane === 'callflow' && (
           <div className="flex lg:hidden w-full min-w-0 h-full overflow-hidden">
             <CallflowInspector
-              graph={callflowGraph}
+              graph={activeCanvasGraph}
               selectedNodeId={selectedCallflowNodeId}
               onSelectNodeId={setSelectedCallflowNodeId}
               onFocusNodeOnCanvas={handleFocusNodeMobileCb}
@@ -8622,6 +8949,9 @@ function OfflineStudioApp() {
               onClearAssignedFolder={handleClearAssignedFolder}
               onRecomputeWorkspaceIndex={handleRecomputeWorkspaceIndex}
               lastRecomputedAt={lastIndexRecomputedAt}
+              platformViewMode={platformViewMode}
+              genesysTranslation={genesysTranslation}
+              activeGenesysScript={activeGenesysScript}
             />
           </div>
         )}
@@ -8684,7 +9014,7 @@ function OfflineStudioApp() {
             <div className="flex-1 min-h-0 flex overflow-hidden">
               {workspaceMode === 'guided' || rightSidebarTab === 'callflow' ? (
                 <CallflowInspector
-                  graph={callflowGraph}
+                  graph={activeCanvasGraph}
                   selectedNodeId={selectedCallflowNodeId}
                   onSelectNodeId={setSelectedCallflowNodeId}
                   onFocusNodeOnCanvas={handleFocusNodeDesktopCb}
@@ -8737,6 +9067,9 @@ function OfflineStudioApp() {
                   onClearAssignedFolder={handleClearAssignedFolder}
                   onRecomputeWorkspaceIndex={handleRecomputeWorkspaceIndex}
                   lastRecomputedAt={lastIndexRecomputedAt}
+                  platformViewMode={platformViewMode}
+                  genesysTranslation={genesysTranslation}
+                  activeGenesysScript={activeGenesysScript}
                 />
               ) : (
                 <ThemeConfigurator
@@ -9299,9 +9632,23 @@ function OfflineStudioApp() {
         genesysTranslation={genesysTranslation}
         genesysCompatibilityStubMode={genesysCompatibilityStubMode}
         genesysResolvedTargetConfig={genesysResolvedTargetConfig}
+        genesysProjectOverrides={genesysProjectOverrides}
+        genesysTranslateSettings={genesysTranslateSettings}
         onJumpToScript={(scriptNumber) => {
           handleSwitchCallflowViewLevel({ level: 'detail', scriptNumber });
         }}
+      />
+
+      <AvayaStructureModal
+        isOpen={isStructureModalOpen}
+        onClose={() => setIsStructureModalOpen(false)}
+        workspace={scriptWorkspace}
+        themeConfig={themeConfig}
+        canvasSurface={canvasSurface}
+        direction={structureDirection}
+        onChangeDirection={handleChangeStructureDirection}
+        customMermaid={customStructureMermaid ?? scriptWorkspace.customStructureMermaid}
+        onChangeCustomMermaid={handleChangeCustomStructureMermaid}
       />
 
       <GlobalSearchModal
